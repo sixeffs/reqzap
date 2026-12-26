@@ -65,21 +65,14 @@ jobs:
 
   start-on-mac:
     runs-on: macos-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
+      - uses: actions/checkout@v7
       - run: gh run download "$BUILD" -R "$GITHUB_REPOSITORY" -n build-macOS -D build
-      - run: |
-          dmg="$(ls build/target/release/bundle/dmg/*.dmg)"
-          echo "c949a15537f4f995ac83545148a54a7bab2614656c5e9460420b5cbf7c504114  $dmg" | shasum -a 256 -c
-          hdiutil attach "$dmg" -mountpoint /tmp/reqzap -nobrowse
-          cp -R /tmp/reqzap/Reqzap.app /Applications/
-          open /Applications/Reqzap.app
-          sleep 20
-          pgrep -l reqzap
-          # Fails if the app has no window.
-          swift -e 'import CoreGraphics; let w = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]).filter { ($0["kCGWindowOwnerName"] as? String) == "Reqzap" }; for x in w { print("WINDOW", x["kCGWindowBounds"]!) }; if w.isEmpty { fatalError("no window") }'
-          ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i reqzap && exit 1
-          mkdir out && screencapture -x out/mac.png || true
+      # The disk image in the 0.2.0 draft release.
+      - run: bash start-on-mac.sh
+        env:
+          SHA256: c949a15537f4f995ac83545148a54a7bab2614656c5e9460420b5cbf7c504114
       - if: always()
         uses: actions/upload-artifact@v7
         with:
