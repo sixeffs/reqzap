@@ -29,7 +29,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: gh run download "$BUILD" -R "$GITHUB_REPOSITORY" -n "build-$RUNNER_OS" -D build && mkdir library
-      - run: cargo install tauri-driver --version 2.2.0 --locked
+      - if: runner.os == 'Linux'
+        run: cargo install tauri-driver --version 2.2.0 --locked
       - if: runner.os == 'Linux'
         run: |
           deb="$(ls "$PWD"/build/target/release/bundle/deb/*.deb)"
@@ -49,7 +50,7 @@ jobs:
           echo "Web view $version"
           curl -sSfL -o driver.zip "https://msedgedriver.microsoft.com/$version/edgedriver_win64.zip"
           mkdir driver && (cd driver && 7z x -y ../driver.zip > /dev/null)
-          tauri-driver --native-driver driver/msedgedriver.exe & sleep 8
+          ./driver/msedgedriver.exe --port=4444 & sleep 3
           APP="$(cygpath -w "$app")" node app-test.mjs
       - if: always()
         uses: actions/upload-artifact@v7

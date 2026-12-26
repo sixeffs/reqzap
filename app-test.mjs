@@ -1,6 +1,7 @@
 // Uses the installed app through its own window, against public test services. Only made-up data is sent.
 import { mkdirSync, writeFileSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { spawn } from "node:child_process";
 
 const APP = process.env.APP;
 const OUT = process.env.OUT ?? "out";
@@ -80,7 +81,8 @@ async function test(name, work) {
     const note = await work();
     results.push(["PASS", name, note ?? ""]);
   } catch (e) {
-    results.push(["FAIL", name, e.message]);
+    const seen = await visible("dialog[open], .error, .toast, .warning").catch((x) => x.message);
+    results.push(["FAIL", name, `${e.message} [on screen: ${short(seen)}]`]);
     await shot(`failed-${name.replace(/\W+/g, "-")}`).catch(() => {});
     await press("\uE00C").catch(() => {});
     await sleep(300);
@@ -97,11 +99,27 @@ async function first(...tries) {
   throw new Error(notes.join("; "));
 }
 
+const WINDOWS = process.platform === "win32";
+let running;
 const open = async () => {
-  session = (await wd("POST", "/session", { capabilities: { alwaysMatch: { "tauri:options": { application: APP } } } })).sessionId;
+  let wanted = { "tauri:options": { application: APP } };
+  if (WINDOWS) {
+    running = spawn(APP, { stdio: "inherit", env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9222" } });
+    running.on("exit", (code) => console.log(`The app closed with code ${code}`));
+    for (let i = 0; ; i++) {
+      if (await fetch("http://127.0.0.1:9222/json/version").then((r) => r.ok, () => false)) break;
+      if (i > 60) throw new Error("The app's window never answered");
+      await sleep(500);
+    }
+    wanted = { browserName: "webview2", "ms:edgeOptions": { debuggerAddress: "127.0.0.1:9222" } };
+  }
+  session = (await wd("POST", "/session", { capabilities: { alwaysMatch: wanted } })).sessionId;
   await el('//nav[@class="rail"]', 30000);
 };
-const close = () => wd("DELETE", `/session/${session}`);
+const close = async () => {
+  await wd("DELETE", `/session/${session}`).catch(() => {});
+  running?.kill();
+};
 const files = (dir) => readdirSync(dir).flatMap((f) => (statSync(join(dir, f)).isDirectory() ? files(join(dir, f)) : [join(dir, f)]));
 
 await open();
@@ -112,20 +130,22 @@ await test("modules: list and install all seven", async () => {
   await click('//button[@class="add"]');
   await el(btn("Install"), 40000);
   await shot("modules-before");
-  const seen = [];
-  for (let i = 0; i < 7; i++) {
-    await click(btn("Install"), 40000);
+  const names = await js(`return [...document.querySelectorAll('.shelf:last-of-type h3')].map(n => n.innerText)`);
+  want(names.length === 7, `The list has ${names.join(", ")}`);
+  const row = (name, state) => `(//li[.//h3[.="${name}"]])[last()]//button[normalize-space(.)="${state}"]`;
+  for (const [i, name] of names.entries()) {
+    await click(row(name, "Install"), 20000);
     await el("//dialog[@open]", 60000);
-    seen.push((await visible("dialog[open] h2")).trim());
     if (i === 0) await shot("module-window");
     await click(`//dialog[@open]//footer//button[@class="primary"]`);
-    for (let t = 0; t < 100 && (await has("//dialog[@open]")); t++) await sleep(200);
+    await el(row(name, "Installed"), 20000);
+    await sleep(300);
   }
   await shot("modules-after");
   const rail = await visible("nav.rail");
   for (const label of Object.values(NAMES).filter(Boolean)) want(rail.includes(label), `${label} isn't in the side bar`);
   want(!(await has(btn("Install"))), "Something is still not installed");
-  return seen.join(", ");
+  return names.join(", ");
 });
 
 await test("http: GET with query and header", async () => {
@@ -315,9 +335,24 @@ await test("grpc: one answer and a server stream", async () => {
     return notes.join("; ");
   };
   return first(
-    ["grpc.postman-echo.com", () => call(process.env.GRPC ?? "https://grpc.postman-echo.com:443", "", "HelloService")],
-    ["grpcb.in", () => call("https://grpcb.in:9001", "package hello; ", "hello.HelloService")],
+    ["grpc.postman-echo.com", () => call(process.env.GRPC ?? "http://grpc.postman-echo.com:443", "", "HelloService")],
+    ["grpcb.in", () => call("http://grpcb.in:9000", "package hello; ", "hello.HelloService")],
   );
+});
+await test("grpc over an encrypted connection", async () => {
+  await go("gRPC");
+  await click(`//section[@class="compose"]${btn("Proto file")}`);
+  await type(field("Proto file"), 'syntax = "proto3"; package connectrpc.eliza.v1; service ElizaService { rpc Say(SayRequest) returns (SayResponse); rpc Introduce(IntroduceRequest) returns (stream IntroduceResponse); } message SayRequest { string sentence = 1; } message SayResponse { string sentence = 1; } message IntroduceRequest { string name = 1; } message IntroduceResponse { string sentence = 1; }');
+  const notes = [];
+  for (const [method, message] of [["Say", '{"sentence":"I feel calm"}'], ["Introduce", '{"name":"Ada"}']]) {
+    await click(`//section[@class="compose"]${btn("Message")}`);
+    await type(field("Message"), message);
+    await type(labelled("Method"), `connectrpc.eliza.v1.ElizaService/${method}`);
+    const a = await send("https://demo.connectrpc.com:443");
+    want(a.body.includes('"sentence"'), short(a.status + a.body));
+    notes.push(`${method} ${short(a.body).slice(0, 90)}`);
+  }
+  return notes.join("; ");
 });
 
 async function importText(tab, text, name) {
@@ -364,6 +399,7 @@ await test("restart keeps modules and requests, not the secret", async () => {
   await close();
   await sleep(1500);
   await open();
+  await sleep(1500);
   const rail = await visible("nav.rail");
   want(["GraphQL", "WebSocket", "SOAP", "gRPC", "Events"].every((n) => rail.includes(n)), `modules are gone: ${rail}`);
   await openSaved("Echo with variables");
