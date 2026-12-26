@@ -1,0 +1,15 @@
+{
+  "id": "websocket",
+  "name": "WebSocket",
+  "version": "0.1.0",
+  "api": "0.1",
+  "publisher": "Reqzap",
+  "description": "Hold a live connection open, send messages and watch replies arrive.",
+  "permissions": ["network:entered-address"],
+  "requestType": {
+    "label": "WebSocket",
+    "live": true,
+    "urlPlaceholder": "wss://echo.example.com",
+    "fields": []
+  }
+}

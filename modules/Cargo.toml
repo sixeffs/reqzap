@@ -1,0 +1,9 @@
+[workspace]
+members = ["graphql", "websocket", "hostile"]
+resolver = "2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1

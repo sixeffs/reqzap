@@ -1,0 +1,6 @@
+//! Reqzap's engine. It knows nothing about windows or screens, so the desktop
+//! app and the later command line tool can share it.
+
+pub mod host;
+pub mod http;
+pub mod modules;

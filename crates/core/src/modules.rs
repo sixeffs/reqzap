@@ -1,0 +1,324 @@
+//! Finding, checking, installing and removing modules.
+//!
+//! A module file is a zip with exactly two parts: `module.json` and `module.wasm`.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::{Cursor, Read};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use anyhow::{anyhow, bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::host::Host;
+use crate::http;
+
+pub const API_VERSION: &str = "0.1";
+const MAX_PACKAGE: usize = 20 * 1024 * 1024;
+const MAX_WASM: u64 = 40 * 1024 * 1024;
+const MAX_MANIFEST: u64 = 64 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Permission {
+    /// Talk to the server whose address the person typed, and no other.
+    #[serde(rename = "network:entered-address")]
+    EnteredAddress,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Manifest {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub api: String,
+    pub publisher: String,
+    pub description: String,
+    #[serde(default)]
+    pub permissions: Vec<Permission>,
+    pub request_type: RequestType,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RequestType {
+    pub label: String,
+    /// Live types stay connected and show a message log.
+    #[serde(default)]
+    pub live: bool,
+    #[serde(default)]
+    pub url_placeholder: String,
+    #[serde(default)]
+    pub fields: Vec<InputField>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputField {
+    pub id: String,
+    pub label: String,
+    pub kind: FieldKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FieldKind {
+    Text,
+    Code,
+    Json,
+}
+
+impl Manifest {
+    fn check(&self) -> Result<()> {
+        let id_ok = (2..=40).contains(&self.id.len())
+            && self.id.starts_with(|c: char| c.is_ascii_lowercase())
+            && self.id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if !id_ok || self.id == "http" {
+            bail!("The module's id isn't valid");
+        }
+        if self.api != API_VERSION {
+            bail!("{} needs module API {}, and this app has {API_VERSION}", self.name, self.api);
+        }
+        Ok(())
+    }
+}
+
+/// The public list of reviewed modules: one static JSON file.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Registry {
+    pub modules: Vec<Listing>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Listing {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub publisher: String,
+    pub description: String,
+    pub repository: String,
+    pub download: String,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Installed {
+    pub manifest: Manifest,
+    pub sha256: String,
+    pub source: String,
+    pub reviewed: bool,
+}
+
+/// What the person sees before agreeing to install.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Proposal {
+    pub manifest: Manifest,
+    pub sha256: String,
+    pub source: String,
+    pub reviewed: bool,
+    pub replaces: Option<String>,
+    pub new_permissions: Vec<Permission>,
+}
+
+struct Pending {
+    installed: Installed,
+    wasm: Vec<u8>,
+}
+
+pub struct Modules {
+    dir: PathBuf,
+    client: reqwest::Client,
+    pending: Mutex<HashMap<String, Pending>>,
+}
+
+impl Modules {
+    pub fn open(dir: impl Into<PathBuf>) -> Result<Self> {
+        let dir = dir.into();
+        fs::create_dir_all(&dir).with_context(|| format!("Can't create {}", dir.display()))?;
+        Ok(Self { dir, client: http::client()?, pending: Mutex::default() })
+    }
+
+    pub fn installed(&self) -> Result<Vec<Installed>> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            // Names starting with a dot are half-finished installs.
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            // One damaged module must not hide the others.
+            if let Ok(module) = read_installed(&entry.path()) {
+                found.push(module);
+            }
+        }
+        found.sort_by(|a, b| a.manifest.name.cmp(&b.manifest.name));
+        Ok(found)
+    }
+
+    pub fn load(&self, id: &str) -> Result<(Installed, Vec<u8>)> {
+        let installed = self
+            .installed()?
+            .into_iter()
+            .find(|m| m.manifest.id == id)
+            .ok_or_else(|| anyhow!("{id} isn't installed"))?;
+        let wasm = fs::read(self.dir.join(&installed.manifest.id).join("module.wasm"))?;
+        Ok((installed, wasm))
+    }
+
+    pub async fn registry(&self, address: &str) -> Result<Registry> {
+        let bytes = self.download(address, 2 * 1024 * 1024).await?;
+        serde_json::from_slice(&bytes).context("The module list isn't readable")
+    }
+
+    /// Downloads a module from the reviewed list and checks it against the
+    /// checksum published there.
+    pub async fn propose_listed(&self, host: &Host, listing: &Listing) -> Result<Proposal> {
+        let bytes = self.download(&listing.download, MAX_PACKAGE).await?;
+        let actual = checksum(&bytes);
+        if !actual.eq_ignore_ascii_case(&listing.sha256) {
+            bail!("{} doesn't match its published checksum, so it was not installed", listing.name);
+        }
+        let proposal = self.propose_bytes(host, &bytes, &listing.repository, true)?;
+        if proposal.manifest.id != listing.id || proposal.manifest.version != listing.version {
+            self.discard(&proposal.sha256);
+            bail!("The file isn't the {} {} that the list promised", listing.name, listing.version);
+        }
+        Ok(proposal)
+    }
+
+    /// Fetches `module.reqzap` from the newest release of any GitHub repository.
+    pub async fn propose_github(&self, host: &Host, link: &str) -> Result<Proposal> {
+        let address = github_download(link)?;
+        let bytes = self.download(&address, MAX_PACKAGE).await.with_context(|| {
+            "That repository has no release with a module.reqzap file, or it is private".to_string()
+        })?;
+        self.propose_bytes(host, &bytes, link.trim(), false)
+    }
+
+    pub fn propose_bytes(&self, host: &Host, bytes: &[u8], source: &str, reviewed: bool) -> Result<Proposal> {
+        let (manifest, wasm) = unpack(bytes)?;
+        host.check(&wasm).context("The module can't run in this version of the app")?;
+        let previous = self.installed()?.into_iter().find(|m| m.manifest.id == manifest.id);
+        let had = previous.as_ref().map(|p| p.manifest.permissions.clone()).unwrap_or_default();
+        let sha256 = checksum(bytes);
+        let proposal = Proposal {
+            new_permissions: manifest.permissions.iter().filter(|p| !had.contains(p)).copied().collect(),
+            replaces: previous.map(|p| p.manifest.version),
+            manifest: manifest.clone(),
+            sha256: sha256.clone(),
+            source: source.to_string(),
+            reviewed,
+        };
+        let installed = Installed { manifest, sha256: sha256.clone(), source: source.to_string(), reviewed };
+        self.pending.lock().unwrap().insert(sha256, Pending { installed, wasm });
+        Ok(proposal)
+    }
+
+    /// Installs exactly the file the person was shown.
+    pub fn confirm(&self, sha256: &str) -> Result<Installed> {
+        let pending = self
+            .pending
+            .lock()
+            .unwrap()
+            .remove(sha256)
+            .ok_or_else(|| anyhow!("That install has expired. Start it again"))?;
+        let id = &pending.installed.manifest.id;
+        let fresh = self.dir.join(format!(".new-{id}"));
+        let target = self.dir.join(id);
+        if fresh.exists() {
+            fs::remove_dir_all(&fresh)?;
+        }
+        fs::create_dir_all(&fresh)?;
+        fs::write(fresh.join("module.wasm"), &pending.wasm)?;
+        fs::write(fresh.join("installed.json"), serde_json::to_vec_pretty(&pending.installed)?)?;
+        if target.exists() {
+            fs::remove_dir_all(&target)?;
+        }
+        fs::rename(&fresh, &target)?;
+        Ok(pending.installed)
+    }
+
+    pub fn discard(&self, sha256: &str) {
+        self.pending.lock().unwrap().remove(sha256);
+    }
+
+    pub fn remove(&self, id: &str) -> Result<()> {
+        let (installed, _) = self.load(id)?;
+        fs::remove_dir_all(self.dir.join(installed.manifest.id))?;
+        Ok(())
+    }
+
+    async fn download(&self, address: &str, limit: usize) -> Result<Vec<u8>> {
+        let url = url::Url::parse(address).context("That address isn't valid")?;
+        let local = matches!(url.host_str(), Some("127.0.0.1" | "localhost"));
+        if url.scheme() != "https" && !local {
+            bail!("Modules can only be downloaded over https");
+        }
+        let reply = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| anyhow!(http::explain(&e)))?;
+        let (bytes, cut) = http::read_limited(reply, limit).await?;
+        if cut {
+            bail!("The file is too large");
+        }
+        Ok(bytes)
+    }
+}
+
+fn read_installed(dir: &Path) -> Result<Installed> {
+    let installed: Installed = serde_json::from_slice(&fs::read(dir.join("installed.json"))?)?;
+    installed.manifest.check()?;
+    if dir.file_name().and_then(|n| n.to_str()) != Some(installed.manifest.id.as_str()) {
+        bail!("folder and id differ");
+    }
+    Ok(installed)
+}
+
+fn unpack(bytes: &[u8]) -> Result<(Manifest, Vec<u8>)> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).context("This isn't a module file")?;
+    let mut read = |name: &str, limit: u64| -> Result<Vec<u8>> {
+        let entry = archive.by_name(name).with_context(|| format!("The module has no {name}"))?;
+        let mut content = Vec::new();
+        // The limit applies to unpacked bytes, whatever size the zip claims.
+        entry.take(limit + 1).read_to_end(&mut content)?;
+        if content.len() as u64 > limit {
+            bail!("{name} is too large");
+        }
+        Ok(content)
+    };
+    let manifest: Manifest =
+        serde_json::from_slice(&read("module.json", MAX_MANIFEST)?).context("module.json isn't valid")?;
+    manifest.check()?;
+    Ok((manifest, read("module.wasm", MAX_WASM)?))
+}
+
+pub fn checksum(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+/// Turns "owner/repo" or a GitHub link into a download address. It avoids the
+/// GitHub API, which allows only 60 requests an hour without signing in.
+pub fn github_download(link: &str) -> Result<String> {
+    let link = link.trim().trim_end_matches('/').trim_end_matches(".git");
+    let path = link
+        .strip_prefix("https://github.com/")
+        .or_else(|| link.strip_prefix("github.com/"))
+        .unwrap_or(link);
+    let mut parts = path.split('/');
+    let valid = |s: &str| {
+        !s.is_empty() && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    };
+    match (parts.next(), parts.next()) {
+        (Some(owner), Some(repo)) if valid(owner) && valid(repo) => {
+            Ok(format!("https://github.com/{owner}/{repo}/releases/latest/download/module.reqzap"))
+        }
+        _ => bail!("Enter a GitHub repository, such as owner/repository"),
+    }
+}

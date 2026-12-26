@@ -1,0 +1,58 @@
+// The contract between Reqzap and its modules.
+// Experimental: this may change until version 1.0.
+package reqzap:module@0.1.0;
+
+interface types {
+  record field { name: string, value: string }
+
+  record request {
+    method: string,
+    url: string,
+    headers: list<field>,
+    body: option<string>,
+  }
+
+  record response {
+    status: u16,
+    headers: list<field>,
+    body: string,
+  }
+
+  /// What happened next on a live connection.
+  variant live-event {
+    /// The person typed a message and pressed Send.
+    outgoing(string),
+    /// The server sent a message.
+    incoming(string),
+    /// The connection ended, with the reason.
+    closed(string),
+  }
+
+  enum entry-kind { info, sent, received }
+}
+
+/// Everything a module can ask the app to do. The app checks each call
+/// against the permissions the person approved.
+interface host {
+  use types.{field, request, response, live-event, entry-kind};
+
+  http-send: func(request: request) -> result<response, string>;
+
+  resource live-connection {
+    open: static func(url: string, headers: list<field>) -> result<live-connection, string>;
+    send: func(text: string) -> result<_, string>;
+    /// Waits for whichever comes first: a typed message or a server message.
+    next: func() -> live-event;
+  }
+
+  /// Adds a line to the message log on screen.
+  emit: func(kind: entry-kind, text: string);
+}
+
+world request-type {
+  use types.{field, response};
+  import host;
+
+  /// Runs one request. Live modules stay in this call until the connection ends.
+  export run: func(input: list<field>, headers: list<field>) -> result<option<response>, string>;
+}
