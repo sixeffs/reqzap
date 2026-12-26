@@ -51,6 +51,7 @@ jobs:
           curl -sSfL -o driver.zip "https://msedgedriver.microsoft.com/$version/edgedriver_win64.zip"
           mkdir driver && (cd driver && 7z x -y ../driver.zip > /dev/null)
           ./driver/msedgedriver.exe --port=4444 & sleep 3
+          powershell -ExecutionPolicy Bypass -File try.ps1 "$(cygpath -w "$app")"
           APP="$(cygpath -w "$app")" node app-test.mjs
       - if: always()
         uses: actions/upload-artifact@v7

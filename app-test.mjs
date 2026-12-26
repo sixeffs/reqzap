@@ -34,7 +34,12 @@ async function el(xpath, wait = 10000) {
   }
 }
 const has = (xpath, wait = 0) => el(xpath, wait).then(() => true, () => false);
-const click = async (xpath, wait) => s("POST", `/element/${await el(xpath, wait)}/click`, {});
+const click = async (xpath, wait) => {
+  const id = await el(xpath, wait);
+  // Buttons are off for a moment while the app loads something.
+  for (let i = 0; i < 200 && (await js("return arguments[0].disabled === true", { [ID]: id })); i++) await sleep(150);
+  await s("POST", `/element/${id}/click`, {});
+};
 const keys = async (id, text) => s("POST", `/element/${id}/value`, { text });
 const CTRL = "\uE009", NULL = "\uE000";
 async function type(xpath, text) {
