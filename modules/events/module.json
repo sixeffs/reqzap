@@ -1,0 +1,15 @@
+{
+  "id": "events",
+  "name": "Live events",
+  "version": "0.1.0",
+  "api": "0.1",
+  "publisher": "Reqzap",
+  "description": "Listen to server-sent events (SSE) and watch each one arrive.",
+  "permissions": ["network:entered-address"],
+  "requestType": {
+    "label": "Events",
+    "live": true,
+    "listenOnly": true,
+    "urlPlaceholder": "https://api.example.com/events"
+  }
+}

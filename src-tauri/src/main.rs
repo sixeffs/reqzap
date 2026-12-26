@@ -7,9 +7,11 @@ use std::sync::Mutex;
 use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::{Manager, State};
-use reqzap_core::host::{Entry, Host, ModuleResponse, Run};
+use reqzap_core::host::{Entry, Host, Imported, ImportedRequest, ModuleResponse, Run};
 use reqzap_core::http::{self, Field, Request, Response};
+use reqzap_core::library::{Collection, Library, Saved, Stored, Variable};
 use reqzap_core::modules::{Installed, Listing, Modules, Proposal, Registry};
+use reqzap_core::variables::{fill, fill_all};
 use tokio::sync::{mpsc, oneshot};
 
 /// Where the reviewed module list lives. Release builds set this once the
@@ -20,6 +22,7 @@ struct App {
     client: http::Client,
     host: Host,
     modules: Modules,
+    library: Library,
     runs: Mutex<HashMap<String, Active>>,
 }
 
@@ -36,8 +39,18 @@ fn text(error: impl std::fmt::Display) -> String {
 }
 
 #[tauri::command]
-async fn send_http(app: State<'_, App>, request: Request) -> Reply<Response> {
+async fn send_http(app: State<'_, App>, mut request: Request, variables: Vec<Field>) -> Reply<Response> {
+    request.url = fill_all(&request.url, &variables).map_err(text)?;
+    fill_headers(&mut request.headers, &variables)?;
+    request.body = request.body.map(|body| fill(&body, &variables));
     http::send(&app.client, request).await.map_err(text)
+}
+
+fn fill_headers(headers: &mut [Field], variables: &[Field]) -> Reply<()> {
+    for header in headers {
+        header.value = fill_all(&header.value, variables).map_err(text)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -98,9 +111,15 @@ async fn run_module(
     module: String,
     url: String,
     mut input: Vec<Field>,
-    headers: Vec<Field>,
+    mut headers: Vec<Field>,
+    variables: Vec<Field>,
     log: Channel<Entry>,
 ) -> Reply<Finished> {
+    let url = fill_all(&url, &variables).map_err(text)?;
+    fill_headers(&mut headers, &variables)?;
+    for field in &mut input {
+        field.value = fill(&field.value, &variables);
+    }
     let (installed, wasm) = app.modules.load(&module).map_err(text)?;
     let (entries, mut entry_stream) = mpsc::unbounded_channel();
     let (outgoing, outgoing_stream) = mpsc::unbounded_channel();
@@ -140,14 +159,94 @@ fn stop_run(app: State<'_, App>, run_id: String) {
     app.runs.lock().unwrap().remove(&run_id);
 }
 
+/// Reads text with an importer module. Nothing is saved yet.
+#[tauri::command]
+async fn convert(app: State<'_, App>, module: String, source: String) -> Reply<Imported> {
+    let (_, wasm) = app.modules.load(&module).map_err(text)?;
+    app.host.import(&wasm, &source).await.map_err(text)
+}
+
+#[derive(Serialize)]
+struct LibraryView {
+    folder: String,
+    collections: Vec<Collection>,
+}
+
+#[tauri::command]
+async fn list_library(app: State<'_, App>) -> Reply<LibraryView> {
+    Ok(LibraryView {
+        folder: app.library.root().display().to_string(),
+        collections: app.library.collections().map_err(text)?,
+    })
+}
+
+#[tauri::command]
+fn create_collection(app: State<'_, App>, name: String) -> Reply<String> {
+    app.library.create(&name).map_err(text)
+}
+
+#[derive(Serialize)]
+struct ImportDone {
+    collection: String,
+    withheld: Vec<String>,
+}
+
+#[tauri::command]
+async fn import_collection(
+    app: State<'_, App>,
+    name: String,
+    requests: Vec<ImportedRequest>,
+    variables: Vec<Variable>,
+) -> Reply<ImportDone> {
+    let (collection, withheld) = app.library.import(&name, &requests, &variables).map_err(text)?;
+    Ok(ImportDone { collection, withheld })
+}
+
+#[tauri::command]
+fn read_request(app: State<'_, App>, path: String) -> Reply<Saved> {
+    app.library.read(&path).map_err(text)
+}
+
+#[tauri::command]
+fn save_new_request(app: State<'_, App>, collection: String, request: Saved) -> Reply<Stored> {
+    app.library.save_new(&collection, &[], &request).map_err(text)
+}
+
+#[tauri::command]
+fn update_request(app: State<'_, App>, path: String, request: Saved) -> Reply<Stored> {
+    app.library.update(&path, &request).map_err(text)
+}
+
+#[tauri::command]
+fn delete_request(app: State<'_, App>, path: String) -> Reply<()> {
+    app.library.delete(&path).map_err(text)
+}
+
+#[tauri::command]
+fn read_variables(app: State<'_, App>, collection: String) -> Reply<Vec<Variable>> {
+    app.library.variables(&collection).map_err(text)
+}
+
+#[tauri::command]
+fn save_variables(app: State<'_, App>, collection: String, variables: Vec<Variable>) -> Reply<()> {
+    app.library.set_variables(&collection, &variables).map_err(text)
+}
+
 fn main() {
     tauri::Builder::default()
         .setup(|tauri_app| {
-            let folder = tauri_app.path().app_data_dir()?.join("modules");
+            let paths = tauri_app.path();
+            let folder = paths.app_data_dir()?.join("modules");
+            // Some systems have no Documents folder.
+            let library = match std::env::var_os("REQZAP_LIBRARY") {
+                Some(chosen) => chosen.into(),
+                None => paths.document_dir().or_else(|_| paths.app_data_dir())?.join("Reqzap"),
+            };
             tauri_app.manage(App {
                 client: http::client()?,
                 host: Host::new()?,
                 modules: Modules::open(folder)?,
+                library: Library::open(library),
                 runs: Mutex::default(),
             });
             Ok(())
@@ -165,7 +264,17 @@ fn main() {
             remove_module,
             run_module,
             send_message,
-            stop_run
+            stop_run,
+            convert,
+            list_library,
+            create_collection,
+            import_collection,
+            read_request,
+            save_new_request,
+            update_request,
+            delete_request,
+            read_variables,
+            save_variables
         ])
         .run(tauri::generate_context!())
         .expect("the app window could not start");

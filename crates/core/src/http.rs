@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 /// Bodies above this size are cut off so one huge download can't freeze the app.
 pub const MAX_BODY: usize = 20 * 1024 * 1024;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Field {
     pub name: String,
     pub value: String,
@@ -50,12 +50,20 @@ pub fn client() -> Result<reqwest::Client> {
 }
 
 pub fn client_with(redirects: reqwest::redirect::Policy) -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
+    Ok(builder(redirects).timeout(Duration::from_secs(120)).build()?)
+}
+
+/// For answers that may stay open for hours, so there is no overall time limit.
+pub fn stream_client(redirects: reqwest::redirect::Policy, http2: bool) -> Result<reqwest::Client> {
+    let builder = builder(redirects);
+    Ok(if http2 { builder.http2_prior_knowledge() } else { builder }.build()?)
+}
+
+fn builder(redirects: reqwest::redirect::Policy) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
         .user_agent(concat!("Reqzap/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(120))
         .redirect(redirects)
-        .build()?)
 }
 
 /// Error text with its causes, since reqwest hides the useful part underneath.
@@ -79,10 +87,7 @@ pub async fn send(client: &reqwest::Client, request: Request) -> Result<Response
     if !matches!(url.scheme(), "http" | "https") {
         bail!("Only http and https addresses work here");
     }
-    let mut builder = client.request(method, url);
-    for header in request.headers.iter().filter(|h| !h.name.trim().is_empty()) {
-        builder = builder.header(header.name.trim(), &header.value);
-    }
+    let mut builder = with_headers(client.request(method, url), &request.headers);
     if let Some(body) = request.body.filter(|b| !b.is_empty()) {
         builder = builder.body(body);
     }
@@ -92,14 +97,7 @@ pub async fn send(client: &reqwest::Client, request: Request) -> Result<Response
     let wait_ms = started.elapsed().as_secs_f64() * 1000.0;
 
     let status = reply.status();
-    let headers = reply
-        .headers()
-        .iter()
-        .map(|(name, value)| Field {
-            name: name.to_string(),
-            value: String::from_utf8_lossy(value.as_bytes()).into_owned(),
-        })
-        .collect();
+    let headers = fields(reply.headers());
     let (bytes, truncated) = read_limited(reply, MAX_BODY).await?;
     let download_ms = started.elapsed().as_secs_f64() * 1000.0 - wait_ms;
 
@@ -116,6 +114,23 @@ pub async fn send(client: &reqwest::Client, request: Request) -> Result<Response
         wait_ms,
         download_ms,
     })
+}
+
+pub fn with_headers(mut builder: reqwest::RequestBuilder, headers: &[Field]) -> reqwest::RequestBuilder {
+    for header in headers.iter().filter(|h| !h.name.trim().is_empty()) {
+        builder = builder.header(header.name.trim(), &header.value);
+    }
+    builder
+}
+
+pub fn fields(headers: &reqwest::header::HeaderMap) -> Vec<Field> {
+    headers
+        .iter()
+        .map(|(name, value)| Field {
+            name: name.to_string(),
+            value: String::from_utf8_lossy(value.as_bytes()).into_owned(),
+        })
+        .collect()
 }
 
 /// Reads at most `limit` bytes. The flag says whether anything was left out.

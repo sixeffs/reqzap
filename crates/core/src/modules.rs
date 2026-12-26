@@ -38,7 +38,19 @@ pub struct Manifest {
     pub description: String,
     #[serde(default)]
     pub permissions: Vec<Permission>,
-    pub request_type: RequestType,
+    /// A module adds either a request type or an importer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_type: Option<RequestType>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub importer: Option<Importer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Importer {
+    pub label: String,
+    /// Tells the person what to paste or open.
+    pub hint: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -48,6 +60,9 @@ pub struct RequestType {
     /// Live types stay connected and show a message log.
     #[serde(default)]
     pub live: bool,
+    /// A live type that only receives, so there is no box for sending messages.
+    #[serde(default)]
+    pub listen_only: bool,
     #[serde(default)]
     pub url_placeholder: String,
     #[serde(default)]
@@ -60,6 +75,9 @@ pub struct InputField {
     pub id: String,
     pub label: String,
     pub kind: FieldKind,
+    /// Text the field starts with.
+    #[serde(default)]
+    pub initial: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +95,12 @@ impl Manifest {
             && self.id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
         if !id_ok || self.id == "http" {
             bail!("The module's id isn't valid");
+        }
+        if self.request_type.is_some() == self.importer.is_some() {
+            bail!("A module must add either a request type or an importer");
+        }
+        if self.importer.is_some() && !self.permissions.is_empty() {
+            bail!("Importers can't ask for permissions");
         }
         if self.api != API_VERSION {
             bail!("{} needs module API {}, and this app has {API_VERSION}", self.name, self.api);
@@ -200,7 +224,7 @@ impl Modules {
 
     pub fn propose_bytes(&self, host: &Host, bytes: &[u8], source: &str, reviewed: bool) -> Result<Proposal> {
         let (manifest, wasm) = unpack(bytes)?;
-        host.check(&wasm).context("The module can't run in this version of the app")?;
+        host.check(&manifest, &wasm).context("The module can't run in this version of the app")?;
         let previous = self.installed()?.into_iter().find(|m| m.manifest.id == manifest.id);
         let had = previous.as_ref().map(|p| p.manifest.permissions.clone()).unwrap_or_default();
         let sha256 = checksum(bytes);

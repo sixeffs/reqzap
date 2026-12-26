@@ -3,4 +3,6 @@
 
 pub mod host;
 pub mod http;
+pub mod library;
 pub mod modules;
+pub mod variables;

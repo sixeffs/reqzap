@@ -16,7 +16,10 @@
   --code-string: light-dark(#55610c, #d8d34a);
   --code-value: light-dark(#b53a12, #ff9470);
 
-  font: 15px/1.5 "Schibsted Grotesk Variable", system-ui, sans-serif;
+  font:
+    15px/1.5 "Schibsted Grotesk Variable",
+    system-ui,
+    sans-serif;
   color: var(--ink);
   background: var(--ground);
 }
@@ -133,10 +136,124 @@ input::placeholder {
   height: 44px;
   flex: none;
 }
-.screen {
+.desk {
   height: 100%;
   min-height: 0;
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / auto minmax(0, 1fr);
+}
+.desk > .banner {
+  grid-column: 1 / -1;
+}
+.screen {
+  grid-column: 2;
+  grid-row: 2;
+  min-height: 0;
   overflow: auto;
+}
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 16px 16px 0;
+  padding: 8px 8px 8px 16px;
+  border-radius: 12px;
+  background: var(--citron);
+  color: var(--wine);
+}
+.banner button {
+  margin-left: auto;
+}
+
+/* Saved requests */
+.library {
+  grid-row: 2;
+  width: 248px;
+  padding: 16px 0 16px 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.library header {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.library .hint,
+.library footer {
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.library footer {
+  margin-top: auto;
+}
+.library details {
+  position: relative;
+}
+.library summary {
+  font-weight: 700;
+  padding: 6px 84px 6px 4px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.library .quiet {
+  position: absolute;
+  top: 3px;
+  right: 0;
+  background: none;
+  padding: 4px 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.library h3 {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 10px 8px 4px;
+}
+.library li {
+  position: relative;
+}
+.library .open {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px;
+  background: none;
+  padding: 7px 28px 7px 8px;
+  text-align: left;
+  font-weight: 500;
+}
+.library .open b {
+  font-size: 13px;
+  color: light-dark(var(--berry), var(--blush));
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.library .open span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.library .open:hover {
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+}
+.library .open[aria-current="true"] {
+  background: var(--panel);
+}
+.library .remove {
+  position: absolute;
+  right: 0;
+  bottom: 3px;
+  padding: 3px 8px;
+  background: none;
+  opacity: 0;
+}
+.library li:hover .remove,
+.library .remove:focus-visible {
+  opacity: 1;
 }
 .screen[hidden] {
   display: none;
@@ -160,7 +277,9 @@ input::placeholder {
 }
 .address input {
   flex: 1;
-  font: 500 15px "Martian Mono Variable", monospace;
+  font:
+    500 15px "Martian Mono Variable",
+    monospace;
 }
 .address select {
   appearance: none;
@@ -222,10 +341,55 @@ input::placeholder {
 .row button:disabled {
   visibility: hidden;
 }
-.single {
-  margin: 8px;
+.field {
+  display: block;
+  font-weight: 600;
+  padding: 12px 16px 0;
+}
+.field :is(input, select, textarea) {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
   border: 1px solid var(--line);
   border-radius: 10px;
+  background: var(--ground);
+  color: inherit;
+  font-weight: 400;
+}
+.field textarea {
+  padding: 10px 12px;
+  font:
+    13px/1.6 "Martian Mono Variable",
+    monospace;
+  resize: vertical;
+}
+dialog .field {
+  padding: 12px 0 0;
+}
+dialog .tabs {
+  padding: 0;
+}
+dialog .found {
+  list-style: none;
+  padding: 0;
+  max-height: 200px;
+  overflow: auto;
+}
+.variables {
+  margin-top: 12px;
+}
+.variables .row {
+  grid-template-columns: 1fr 1.4fr auto auto;
+  align-items: center;
+}
+.variables label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 13px;
+}
+input[type="checkbox"] {
+  accent-color: var(--ember);
 }
 .notice {
   padding: 12px 20px;
@@ -378,7 +542,9 @@ input::placeholder {
   border-radius: 4px 14px 14px;
   background: var(--blush);
   color: var(--wine);
-  font: 13px/1.6 "Martian Mono Variable", monospace;
+  font:
+    13px/1.6 "Martian Mono Variable",
+    monospace;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -501,7 +667,9 @@ dialog {
   border: 0;
   border-radius: 20px;
   padding: 28px;
-  width: min(460px, 92vw);
+  width: min(540px, 92vw);
+  max-height: 88vh;
+  overflow: auto;
   background: var(--panel);
   color: var(--ink);
 }
@@ -535,9 +703,9 @@ dialog footer {
   margin-top: 24px;
 }
 
-@media (max-width: 860px) {
+@media (max-width: 1080px) {
   .bench {
-    grid-template: auto minmax(180px, 2fr) minmax(240px, 3fr) / minmax(0, 1fr);
+    grid-template: auto minmax(0, 2fr) minmax(0, 3fr) / minmax(0, 1fr);
   }
 }
 .legal {

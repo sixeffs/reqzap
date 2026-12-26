@@ -6,10 +6,29 @@ This is an early prototype: it proves the risky parts and is not ready for daily
 ## What works
 
 - Send HTTP requests and read the answer, headers and timing.
+- Save requests as text files in `Documents/Reqzap`, one per request, ready for Git. Set
+  `REQZAP_LIBRARY` to use another folder.
+- Use `{{variables}}` in addresses, headers and bodies.
 - Install, update and remove modules from a reviewed list, a GitHub repository or a file.
-- Two sample modules: GraphQL and WebSocket.
 
-Requests aren't saved yet, so closing the app clears them.
+Passwords and tokens are never written to those files. Reqzap leaves out the value of headers
+such as `Authorization` unless it is a variable, and keeps secret variables in memory until you
+close the app. It can't recognize a secret typed into an address or a body.
+
+## Modules
+
+| Module | What it does | Not supported yet |
+| --- | --- | --- |
+| GraphQL | Queries with variables | Subscriptions |
+| WebSocket | Live connection, both ways | Sending binary messages |
+| Live events | Server-sent events (SSE) | Reconnecting by itself |
+| SOAP | SOAP 1.1 and 1.2 | Reading a WSDL file |
+| gRPC | Single answers and server streams, from a pasted .proto file | Client streams, reflection, imports of your own .proto files |
+| Import from Postman | Collections 2.0 and 2.1, with folders, variables and sign-in | Scripts, form and file bodies, environments |
+| Import from cURL | One command from Bash, Windows or PowerShell | Forms and files |
+
+HTTP requests are saved in the OpenCollection layout that Bruno uses. Opening them in Bruno
+hasn't been tested.
 
 ## Run it
 
@@ -19,7 +38,7 @@ You need [Rust](https://rustup.rs), [Node.js](https://nodejs.org) 22 or newer, a
     rustup target add wasm32-wasip2
     npm install
     npm run licenses   # check licenses and write the notices the app ships
-    npm run modules    # build and pack the sample modules into registry/
+    npm run modules    # build and pack the modules into registry/
     npm run app        # start the app
     npm run bundle     # make an installer
 
@@ -35,18 +54,20 @@ Run `npm run modules` first, and also build the test module:
 | `src-tauri` | The desktop window |
 | `ui` | The interface |
 | `wit` | The contract between the app and its modules |
-| `modules` | The sample modules |
+| `modules` | The official modules |
 | `registry` | Packed modules and the module list, `index.json` |
 
 ## Make a module
 
-1. Copy `modules/graphql`, then change `module.json` and the code. Any language that builds a
+A module adds a request type or an importer. Importers get no network access at all.
+
+1. Copy `modules/graphql` or `modules/import-curl`, then change `module.json` and the code. Any language that builds a
    WebAssembly component from `wit/module.wit` works.
 2. Pack `module.json` and `module.wasm` into a zip named `module.reqzap`.
 3. Attach it to a release in a public GitHub repository. People can then enter
    `owner/repository` in the app.
 
-A module can't read files, see environment variables or open its own connections. It can only ask
+A module can't read files, see environment variables or open its own connections. A request type can only ask
 the app to contact the server whose address the person typed.
 
 ## Publish the module list
@@ -82,7 +103,7 @@ or the address you choose when you look for modules.
 
 ## Trademarks
 
-GraphQL and other product names mentioned here may be trademarks of their
+GraphQL, gRPC, Postman, cURL, Bruno and other product names mentioned here may be trademarks of their
 owners. Reqzap uses them only to say what it works with. Reqzap is an independent project, and is not
 affiliated with, sponsored by or endorsed by any of them.
 

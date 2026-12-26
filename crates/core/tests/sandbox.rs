@@ -1,77 +1,17 @@
 //! Runs the real compiled modules against small local servers.
 //! Build the modules first: see README.md.
 
-use std::path::PathBuf;
+mod common;
+
 use std::time::{Duration, Instant};
 
+use common::*;
 use futures_util::{SinkExt, StreamExt};
-use reqzap_core::host::{Entry, Host, ModuleResponse, Run};
-use reqzap_core::http::{self, Field, Request};
+use reqzap_core::host::{Entry, Host, Run};
+use reqzap_core::http::{self, Request};
 use reqzap_core::modules::{checksum, github_download, Listing, Modules, Permission};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
-
-fn repo() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn wasm(name: &str) -> Vec<u8> {
-    let path = repo().join(format!("modules/target/wasm32-wasip2/release/reqzap_{name}.wasm"));
-    std::fs::read(path).expect("build the modules first")
-}
-
-fn field(name: &str, value: &str) -> Field {
-    Field { name: name.into(), value: value.into() }
-}
-
-/// A tiny HTTP server that answers every request the same way.
-/// It reports each request it receives.
-async fn serve(status: &'static str, headers: String, body: Vec<u8>) -> (String, mpsc::UnboundedReceiver<String>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = format!("http://{}", listener.local_addr().unwrap());
-    let (seen, requests) = mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        while let Ok((mut stream, _)) = listener.accept().await {
-            let mut request = Vec::new();
-            let mut buffer = [0; 4096];
-            loop {
-                let n = stream.read(&mut buffer).await.unwrap_or(0);
-                request.extend_from_slice(&buffer[..n]);
-                let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
-                let complete = text.split_once("\r\n\r\n").is_some_and(|(head, rest)| {
-                    let length = head.lines().find_map(|l| l.strip_prefix("content-length: ")?.trim().parse().ok());
-                    rest.len() >= length.unwrap_or(0)
-                });
-                if n == 0 || complete {
-                    break;
-                }
-            }
-            let _ = seen.send(String::from_utf8_lossy(&request).into_owned());
-            let head = format!(
-                "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n{headers}\r\n",
-                body.len()
-            );
-            let _ = stream.write_all(head.as_bytes()).await;
-            let _ = stream.write_all(&body).await;
-        }
-    });
-    (address, requests)
-}
-
-async fn run(
-    name: &str,
-    permissions: Vec<Permission>,
-    url: &str,
-    mut input: Vec<Field>,
-) -> anyhow::Result<Option<ModuleResponse>> {
-    input.push(field("url", url));
-    let (entries, _log) = mpsc::unbounded_channel();
-    let (_out, outgoing) = mpsc::unbounded_channel();
-    Host::new()?
-        .run(&wasm(name), Run { permissions, url: url.into(), input, headers: vec![], entries, outgoing })
-        .await
-}
 
 async fn attack(kind: &str, target: &str, url: &str) -> String {
     let input = vec![field("attack", kind), field("target", target)];
@@ -205,15 +145,8 @@ async fn runaway_modules_are_stopped() {
 }
 
 fn package(id: &str, wasm: &[u8]) -> Vec<u8> {
-    use std::io::Write;
     let manifest = std::fs::read_to_string(repo().join("modules/graphql/module.json")).unwrap();
-    let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let options = zip::write::SimpleFileOptions::default();
-    archive.start_file("module.json", options).unwrap();
-    archive.write_all(manifest.replace("\"graphql\"", &format!("\"{id}\"")).as_bytes()).unwrap();
-    archive.start_file("module.wasm", options).unwrap();
-    archive.write_all(wasm).unwrap();
-    archive.finish().unwrap().into_inner()
+    pack(manifest.replace("\"graphql\"", &format!("\"{id}\"")).as_bytes(), wasm)
 }
 
 #[tokio::test]

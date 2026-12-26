@@ -1,29 +1,36 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type Answer, type Entry, type Field, type Installed } from "./api";
+import { api, type Answer, type Entry, type Field, type Installed, type Saved, type Variable } from "./api";
 import { AnswerPanel } from "./Answer";
+import type { Draft } from "./drafts";
 import { Editor } from "./Editor";
 
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
+type Props = {
+  module?: Installed;
+  draft: Draft;
+  variables: Variable[];
+  onChange: (request: Saved) => void;
+  onSave: () => void;
+};
+
 /** One request screen: plain HTTP without a module, or whatever the module describes. */
-export function Workbench({ module }: { module?: Installed }) {
+export function Workbench({ module, draft, variables, onChange, onSave }: Props) {
   const type = module?.manifest.requestType;
   const live = type?.live ?? false;
-  const parts = type?.fields ?? [];
+  const lines = type?.fields.filter((f) => f.kind === "text") ?? [];
+  const boxes = type?.fields.filter((f) => f.kind !== "text") ?? [];
+  const { method, url, headers, body, fields } = draft.request;
+  const set = (change: Partial<Saved>) => onChange({ ...draft.request, ...change });
 
-  const [method, setMethod] = useState("GET");
-  const [url, setUrl] = useState("");
-  const [headers, setHeaders] = useState<Field[]>([]);
-  const [body, setBody] = useState("");
-  const [values, setValues] = useState<Record<string, string>>({});
-  const [tab, setTab] = useState(module ? (parts[0]?.id ?? "headers") : "headers");
+  const [tab, setTab] = useState(boxes[0]?.id ?? "headers");
   const [answer, setAnswer] = useState<Answer | null>(null);
   const [log, setLog] = useState<(Entry & { at: string })[]>([]);
   const [error, setError] = useState("");
   const [runId, setRunId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Leaving the module for good closes its connection.
+  // Opening another request closes its connection.
   const active = useRef<string | null>(null);
   useEffect(
     () => () => {
@@ -36,19 +43,21 @@ export function Workbench({ module }: { module?: Installed }) {
     setBusy(true);
     setError("");
     setAnswer(null);
+    const known = variables.map(({ name, value }) => ({ name, value }));
     try {
       if (!module) {
         const sendsBody = method !== "GET" && method !== "HEAD";
-        setAnswer(await api.sendHttp({ method, url, headers, body: sendsBody ? body : null }));
+        setAnswer(await api.sendHttp({ method, url, headers, body: sendsBody ? body : null }, known));
         return;
       }
       const id = crypto.randomUUID();
       active.current = id;
       setRunId(id);
       setLog([]);
-      const input = parts.map((p) => ({ name: p.id, value: values[p.id] ?? "" }));
-      const done = await api.run({ runId: id, module: module.manifest.id, url, input, headers }, (entry) =>
-        setLog((old) => [...old.slice(-999), { ...entry, at: new Date().toLocaleTimeString() }]),
+      const input = [...lines, ...boxes].map((f) => ({ name: f.id, value: fields[f.id] ?? "" }));
+      const done = await api.run(
+        { runId: id, module: module.manifest.id, url, input, headers, variables: known },
+        (entry) => setLog((old) => [...old.slice(-999), { ...entry, at: new Date().toLocaleTimeString() }]),
       );
       setAnswer(done.response);
       if (done.stopped && live) {
@@ -64,11 +73,11 @@ export function Workbench({ module }: { module?: Installed }) {
   }
 
   const tabs = [
-    ...parts.map((p) => ({ id: p.id, label: p.label })),
+    ...boxes.map((p) => ({ id: p.id, label: p.label })),
     { id: "headers", label: "Headers" },
     ...(module ? [] : [{ id: "body", label: "Body" }]),
   ];
-  const field = parts.find((p) => p.id === tab);
+  const field = boxes.find((p) => p.id === tab);
 
   return (
     <main className="bench">
@@ -81,8 +90,9 @@ export function Workbench({ module }: { module?: Installed }) {
         }}
       >
         {!module && (
-          <select id="method" aria-label="Method" value={method} onChange={(e) => setMethod(e.target.value)}>
-            {METHODS.map((m) => (
+          <select id="method" aria-label="Method" value={method} onChange={(e) => set({ method: e.target.value })}>
+            {/* An imported request can use a method that isn't on the usual list. */}
+            {[...new Set([...METHODS, method])].map((m) => (
               <option key={m}>{m}</option>
             ))}
           </select>
@@ -91,18 +101,31 @@ export function Workbench({ module }: { module?: Installed }) {
           id="address"
           aria-label="Address"
           value={url}
-          onChange={(e) => setUrl(e.target.value)}
+          onChange={(e) => set({ url: e.target.value })}
           placeholder={type?.urlPlaceholder || "https://api.example.com/things"}
           spellCheck={false}
           autoCapitalize="off"
           autoCorrect="off"
         />
+        <button type="button" disabled={!url.trim()} onClick={onSave}>
+          Save
+        </button>
         <button className="primary" disabled={!url.trim() || (busy && !runId)}>
           {runId ? (live ? "Disconnect" : "Stop") : busy ? "Sending…" : live ? "Connect" : "Send"}
         </button>
       </form>
 
       <section className="compose" aria-label="Request">
+        {lines.map((f) => (
+          <label className="field" key={f.id}>
+            {f.label}
+            <input
+              value={fields[f.id] ?? ""}
+              onChange={(e) => set({ fields: { ...fields, [f.id]: e.target.value } })}
+              spellCheck={false}
+            />
+          </label>
+        ))}
         <nav className="tabs">
           {tabs.map((t) => (
             <button key={t.id} aria-pressed={tab === t.id} onClick={() => setTab(t.id)}>
@@ -111,22 +134,15 @@ export function Workbench({ module }: { module?: Installed }) {
           ))}
         </nav>
         {tab === "headers" ? (
-          <HeaderRows rows={headers} onChange={setHeaders} />
+          <HeaderRows rows={headers} onChange={(rows) => set({ headers: rows })} />
         ) : tab === "body" ? (
-          <Editor label="Request body" value={body} onChange={setBody} json />
-        ) : field?.kind === "text" ? (
-          <input
-            className="single"
-            aria-label={field.label}
-            value={values[field.id] ?? ""}
-            onChange={(e) => setValues({ ...values, [field.id]: e.target.value })}
-          />
+          <Editor label="Request body" value={body} onChange={(text) => set({ body: text })} json />
         ) : field ? (
           <Editor
             key={field.id}
             label={field.label}
-            value={values[field.id] ?? ""}
-            onChange={(v) => setValues((old) => ({ ...old, [field.id]: v }))}
+            value={fields[field.id] ?? ""}
+            onChange={(text) => set({ fields: { ...fields, [field.id]: text } })}
             json={field.kind === "json"}
           />
         ) : null}
@@ -141,12 +157,18 @@ export function Workbench({ module }: { module?: Installed }) {
             {error}
           </p>
         ) : live && (runId || log.length > 0) ? (
-          <Log entries={log} onSay={runId ? (text) => api.say(runId, text) : undefined} />
+          <Log entries={log} canTalk={!type?.listenOnly} onSay={runId ? (text) => api.say(runId, text) : undefined} />
         ) : answer ? (
           <AnswerPanel answer={answer} />
         ) : (
           <div className="empty">
-            <p>{busy ? "Waiting for the server…" : live ? "Connect to see messages here." : "Send a request to see the answer here."}</p>
+            <p>
+              {busy
+                ? "Waiting for the server…"
+                : live
+                  ? "Connect to see messages here."
+                  : "Send a request to see the answer here."}
+            </p>
           </div>
         )}
       </div>
@@ -194,7 +216,13 @@ function HeaderRows({ rows, onChange }: { rows: Field[]; onChange: (rows: Field[
   );
 }
 
-function Log({ entries, onSay }: { entries: (Entry & { at: string })[]; onSay?: (text: string) => Promise<void> }) {
+type LogProps = {
+  entries: (Entry & { at: string })[];
+  canTalk: boolean;
+  onSay?: (text: string) => Promise<void>;
+};
+
+function Log({ entries, canTalk, onSay }: LogProps) {
   const [text, setText] = useState("");
   const end = useRef<HTMLLIElement>(null);
   useEffect(() => end.current?.scrollIntoView({ block: "nearest" }), [entries]);
@@ -209,24 +237,26 @@ function Log({ entries, onSay }: { entries: (Entry & { at: string })[]; onSay?: 
         ))}
         <li ref={end} aria-hidden="true" />
       </ol>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (text && onSay) void onSay(text).then(() => setText(""));
-        }}
-      >
-        <input
-          id="message"
-          aria-label="Message"
-          placeholder={onSay ? "Type a message" : "Connect again to send messages"}
-          disabled={!onSay}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-        />
-        <button className="primary" disabled={!onSay || !text}>
-          Send
-        </button>
-      </form>
+      {canTalk && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (text && onSay) void onSay(text).then(() => setText(""));
+          }}
+        >
+          <input
+            id="message"
+            aria-label="Message"
+            placeholder={onSay ? "Type a message" : "Connect again to send messages"}
+            disabled={!onSay}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+          />
+          <button className="primary" disabled={!onSay || !text}>
+            Send
+          </button>
+        </form>
+      )}
     </section>
   );
 }

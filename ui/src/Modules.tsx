@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { api, permissionText, type Installed, type Listing, type Proposal } from "./api";
+import { Dialog } from "./Dialog";
 import { Tile } from "./Tile";
 
 type Props = { installed: Installed[]; onChange: () => Promise<void> };
@@ -24,8 +25,7 @@ export function ModulesScreen({ installed, onChange }: Props) {
     }
   }
 
-  const loadList = (from: string) =>
-    attempt("list", async () => setListed((await api.listRegistry(from)).modules));
+  const loadList = (from: string) => attempt("list", async () => setListed((await api.listRegistry(from)).modules));
 
   useEffect(() => {
     void api.defaultRegistry().then((found) => {
@@ -112,7 +112,13 @@ export function ModulesScreen({ installed, onChange }: Props) {
                 disabled={!!busy || current === module.version}
                 onClick={() => attempt(module.id, async () => setProposal(await api.proposeListed(module)))}
               >
-                {busy === module.id ? "Checking…" : !current ? "Install" : current === module.version ? "Installed" : "Update"}
+                {busy === module.id
+                  ? "Checking…"
+                  : !current
+                    ? "Install"
+                    : current === module.version
+                      ? "Installed"
+                      : "Update"}
               </button>
             </li>
           );
@@ -153,7 +159,7 @@ export function ModulesScreen({ installed, onChange }: Props) {
         </label>
       </form>
       <p className="legal">
-        GraphQL and other names may be trademarks of their owners. They are used only to say what a
+        GraphQL, gRPC, Postman, cURL and other names may be trademarks of their owners. They are used only to say what a
         module works with. Reqzap is not affiliated with or endorsed by them.
       </p>
 
@@ -178,33 +184,26 @@ export function ModulesScreen({ installed, onChange }: Props) {
 }
 
 function Consent({ proposal, onClose, onAccept }: { proposal: Proposal; onClose: () => void; onAccept: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => dialog.current?.showModal(), []);
   const { manifest } = proposal;
+  const title = proposal.replaces ? `Update ${manifest.name} to ${manifest.version}?` : `Install ${manifest.name}?`;
   return (
-    <dialog
-      ref={dialog}
-      aria-labelledby="consent-title"
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-    >
-      <Tile id={manifest.id} />
-      <h2 id="consent-title">
-        {proposal.replaces ? `Update ${manifest.name} to ${manifest.version}?` : `Install ${manifest.name}?`}
-      </h2>
-      <p>It will be able to:</p>
-      <ul>
-        {manifest.permissions.map((p) => (
-          <li key={p}>
-            {permissionText[p]}
-            {proposal.replaces && proposal.newPermissions.includes(p) && <b> (new)</b>}
-          </li>
-        ))}
-        {manifest.permissions.length === 0 && <li>Nothing outside its own sandbox</li>}
-      </ul>
-      <p>It can't read your files or see other requests.</p>
+    <Dialog title={title} mark={manifest.id} onClose={onClose}>
+      {manifest.permissions.length > 0 ? (
+        <>
+          <p>It will be able to:</p>
+          <ul>
+            {manifest.permissions.map((p) => (
+              <li key={p}>
+                {permissionText[p]}
+                {proposal.replaces && proposal.newPermissions.includes(p) && <b> (new)</b>}
+              </li>
+            ))}
+          </ul>
+          <p>It can't read your files or see other requests.</p>
+        </>
+      ) : (
+        <p>It sees only the text you give it. It can't use the network, read your files or see your requests.</p>
+      )}
       {!proposal.reviewed && (
         <p className="warning">Nobody has reviewed this module. Install it only if you trust {proposal.source}.</p>
       )}
@@ -214,6 +213,6 @@ function Consent({ proposal, onClose, onAccept }: { proposal: Proposal; onClose:
           {proposal.replaces ? "Update" : "Install"}
         </button>
       </footer>
-    </dialog>
+    </Dialog>
   );
 }

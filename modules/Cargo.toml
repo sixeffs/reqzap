@@ -1,5 +1,5 @@
 [workspace]
-members = ["graphql", "websocket", "hostile"]
+members = ["events", "graphql", "grpc", "hostile", "import-curl", "import-postman", "soap", "websocket"]
 resolver = "2"
 
 [profile.release]

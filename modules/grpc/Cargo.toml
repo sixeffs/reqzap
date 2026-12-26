@@ -1,0 +1,16 @@
+[package]
+name = "reqzap-grpc"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.64"
+prost = "0.14"
+prost-reflect = { version = "0.16", features = ["serde"] }
+protox = { version = "0.10", default-features = false }
+serde_json = "1"

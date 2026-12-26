@@ -45,8 +45,57 @@ interface host {
     next: func() -> live-event;
   }
 
+  record stream-request {
+    method: string,
+    url: string,
+    headers: list<field>,
+    body: list<u8>,
+    /// Speak HTTP/2 from the first byte, as gRPC needs on plain http://.
+    http2: bool,
+  }
+
+  /// An answer read piece by piece, as bytes.
+  resource http-stream {
+    open: static func(request: stream-request) -> result<http-stream, string>;
+    status: func() -> u16;
+    headers: func() -> list<field>;
+    /// Waits for the next piece. Nothing means the answer is complete.
+    next: func() -> result<option<list<u8>>, string>;
+    /// Headers the server sent after the body. Read these once `next` is done.
+    trailers: func() -> list<field>;
+  }
+
   /// Adds a line to the message log on screen.
   emit: func(kind: entry-kind, text: string);
+}
+
+interface importing {
+  use types.{field};
+
+  record imported-request {
+    name: string,
+    /// Folder names from the outside in. Empty means the top level.
+    folder: list<string>,
+    method: string,
+    url: string,
+    headers: list<field>,
+    body: string,
+  }
+
+  record imported {
+    name: string,
+    requests: list<imported-request>,
+    variables: list<field>,
+    /// Plain sentences about anything that could not be converted.
+    notes: list<string>,
+  }
+}
+
+/// Turns another app's file or text into requests. It has no network access.
+world importer {
+  use importing.{imported};
+
+  export convert: func(text: string) -> result<imported, string>;
 }
 
 world request-type {

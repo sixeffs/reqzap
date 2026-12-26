@@ -1,0 +1,9 @@
+{
+  "id": "import-curl",
+  "name": "Import from cURL",
+  "version": "0.1.0",
+  "api": "0.1",
+  "publisher": "Reqzap",
+  "description": "Turn a cURL command from a browser or API docs into a request.",
+  "importer": { "label": "cURL", "hint": "Paste a command that starts with curl" }
+}

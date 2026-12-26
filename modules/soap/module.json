@@ -1,0 +1,22 @@
+{
+  "id": "soap",
+  "name": "SOAP",
+  "version": "0.1.0",
+  "api": "0.1",
+  "publisher": "Reqzap",
+  "description": "Send SOAP 1.1 and 1.2 messages. Paste a full envelope or only its body.",
+  "permissions": ["network:entered-address"],
+  "requestType": {
+    "label": "SOAP",
+    "urlPlaceholder": "https://api.example.com/service.asmx",
+    "fields": [
+      { "id": "action", "label": "SOAP action", "kind": "text" },
+      {
+        "id": "message",
+        "label": "Message",
+        "kind": "code",
+        "initial": "<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">\n  <soap:Body>\n    \n  </soap:Body>\n</soap:Envelope>"
+      }
+    ]
+  }
+}
