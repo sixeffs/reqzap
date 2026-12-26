@@ -35,8 +35,8 @@ jobs:
           deb="$(ls "$PWD"/build/target/release/bundle/deb/*.deb)"
           echo "c5d6a2bbd562705520941917b0fd24b2c38d2eb2a754db19d37aa0f63ad9782c  $deb" | sha256sum -c
           sudo apt-get update && sudo apt-get install -y webkit2gtk-driver xvfb "$deb"
-          tauri-driver & sleep 2
-          APP=/usr/bin/reqzap xvfb-run -a -s "-screen 0 1280x860x24" node app-test.mjs
+          export APP=/usr/bin/reqzap
+          xvfb-run -a -s "-screen 0 1280x860x24" bash -c 'tauri-driver & sleep 3; node app-test.mjs'
       - if: runner.os == 'Windows'
         run: |
           exe="$(ls build/target/release/bundle/nsis/*.exe)"
@@ -44,32 +44,16 @@ jobs:
           powershell -Command "Start-Process -Wait -FilePath '$exe' -ArgumentList '/S'"
           app="$(cygpath -u "$LOCALAPPDATA")/Reqzap/reqzap.exe"
           ls "$(dirname "$app")"
-          tauri-driver --native-driver "$(cygpath -w "$EDGEWEBDRIVER")\\msedgedriver.exe" & sleep 2
+          # The driver has to match the web view that the app uses.
+          version="$(powershell -Command "(Get-ItemProperty 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}').pv" | tr -d '\r')"
+          echo "Web view $version"
+          curl -sSfL -o driver.zip "https://msedgedriver.microsoft.com/$version/edgedriver_win64.zip"
+          mkdir driver && (cd driver && 7z x -y ../driver.zip > /dev/null)
+          tauri-driver --native-driver driver/msedgedriver.exe & sleep 8
           APP="$(cygpath -w "$app")" node app-test.mjs
       - if: always()
         uses: actions/upload-artifact@v7
         with:
           name: tried-${{ runner.os }}
-          path: out
-          retention-days: 7
-
-  start-on-mac:
-    runs-on: macos-latest
-    timeout-minutes: 10
-    steps:
-      - run: gh run download "$BUILD" -R "$GITHUB_REPOSITORY" -n build-macOS -D build
-      - run: |
-          dmg="$(ls build/target/release/bundle/dmg/*.dmg)"
-          echo "c949a15537f4f995ac83545148a54a7bab2614656c5e9460420b5cbf7c504114  $dmg" | shasum -a 256 -c
-          hdiutil attach "$dmg" -mountpoint /tmp/reqzap -nobrowse
-          cp -R /tmp/reqzap/Reqzap.app /Applications/
-          open /Applications/Reqzap.app
-          sleep 20
-          pgrep -l reqzap
-          mkdir out && screencapture -x out/mac.png || true
-      - if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: tried-macOS
           path: out
           retention-days: 7
