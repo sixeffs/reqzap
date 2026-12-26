@@ -63,11 +63,20 @@ jobs:
           path: out
           retention-days: 7
 
-  # GitHub cancels a job that gets no free Mac within 15 minutes, so there are more tries after the first.
+  # GitHub gives up on a job that gets no free Mac within 15 minutes. So each round asks for three kinds of Mac,
+  # and the next round starts only if none of the earlier ones got one.
   mac-1:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    outputs:
+      started: ${{ steps.here.outputs.started }}
     steps: &steps
+      - id: here
+        run: echo "started=yes" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
       - run: gh run download "$BUILD" -R "$GITHUB_REPOSITORY" -n build-macOS -D build
       # The disk image in the 0.2.0 draft release.
@@ -77,42 +86,71 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: tried-macOS
-          overwrite: true
+          name: tried-${{ matrix.os }}
           path: out
           retention-days: 7
 
   mac-2:
-    needs: mac-1
-    if: always() && needs.mac-1.result == 'cancelled'
-    runs-on: macos-latest
+    needs: [mac-1]
+    if: always() && !contains(join(needs.*.outputs.started), 'yes')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    outputs:
+      started: ${{ steps.here.outputs.started }}
     steps: *steps
 
   mac-3:
-    needs: mac-2
-    if: always() && needs.mac-2.result == 'cancelled'
-    runs-on: macos-latest
+    needs: [mac-1, mac-2]
+    if: always() && !contains(join(needs.*.outputs.started), 'yes')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    outputs:
+      started: ${{ steps.here.outputs.started }}
     steps: *steps
 
   mac-4:
-    needs: mac-3
-    if: always() && needs.mac-3.result == 'cancelled'
-    runs-on: macos-latest
+    needs: [mac-1, mac-2, mac-3]
+    if: always() && !contains(join(needs.*.outputs.started), 'yes')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    outputs:
+      started: ${{ steps.here.outputs.started }}
     steps: *steps
 
   mac-5:
-    needs: mac-4
-    if: always() && needs.mac-4.result == 'cancelled'
-    runs-on: macos-latest
+    needs: [mac-1, mac-2, mac-3, mac-4]
+    if: always() && !contains(join(needs.*.outputs.started), 'yes')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    outputs:
+      started: ${{ steps.here.outputs.started }}
     steps: *steps
 
   mac-6:
-    needs: mac-5
-    if: always() && needs.mac-5.result == 'cancelled'
-    runs-on: macos-latest
+    needs: [mac-1, mac-2, mac-3, mac-4, mac-5]
+    if: always() && !contains(join(needs.*.outputs.started), 'yes')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    outputs:
+      started: ${{ steps.here.outputs.started }}
     steps: *steps
