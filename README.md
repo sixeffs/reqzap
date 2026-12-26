@@ -14,5 +14,5 @@ would replace the signed commit.
 The first commit of the repository is made the same way, without `onto` and with `"to": "master"`. That works only
 while `master` doesn't exist.
 
-The bot can only read and write code in this repository. It can't change workflow files, so a version that
-changes one has to be committed by a person. It has no way around the rules for `master` and `v*` tags.
+The bot can only read and write code in this repository. It isn't allowed to change workflow files, although GitHub
+let it commit one that was already on the draft branch. It has no way around the rules for `master` and `v*` tags.
