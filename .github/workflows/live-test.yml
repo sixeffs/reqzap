@@ -9,23 +9,56 @@ permissions:
 
 env:
   GH_TOKEN: ${{ github.token }}
-  # The build whose installers are in the 0.2.0 draft release.
-  BUILD: 51966305981
+  BRANCH: release/0.2.0
 
 jobs:
+  # Waits for the finished installers of the newest commit on that branch.
+  # When that build got no free machine for a part, it starts just that part again.
+  wait:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      build: ${{ steps.find.outputs.build }}
+    steps:
+      - id: find
+        run: |
+          commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$BRANCH" --jq .sha)"
+          echo "Waiting for the build of $commit"
+          runs="repos/$GITHUB_REPOSITORY/actions/runs"
+          again=0
+          while true; do
+            read -r build status result <<< "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?head_sha=$commit&event=push&branch=$BRANCH" \
+              --jq '.workflow_runs[0] | "\(.id) \(.status) \(.conclusion)"')"
+            if [ "$status" = completed ]; then
+              [ "$result" != success ] || break
+              if gh api "$runs/$build/jobs" --jq '.jobs[].conclusion' | grep -qx failure; then
+                echo "::error::The build failed."; exit 1
+              fi
+              again=$((again + 1))
+              [ "$again" -le 8 ] || { echo "::error::No free machine after 8 more tries."; exit 1; }
+              echo "No free machine, so that part starts again."
+              gh api -X POST "$runs/$build/rerun-failed-jobs" --silent
+            fi
+            sleep 60
+          done
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
   use:
-    # Linux and Windows have passed. Remove this line to run them again.
-    if: false
+    needs: wait
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest]
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
       run:
         shell: bash
     env:
+      BUILD: ${{ needs.wait.outputs.build }}
       REQZAP_LIBRARY: ${{ github.workspace }}/library
       OUT: ${{ github.workspace }}/out
     steps:
@@ -36,14 +69,14 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           deb="$(ls "$PWD"/build/target/release/bundle/deb/*.deb)"
-          echo "c5d6a2bbd562705520941917b0fd24b2c38d2eb2a754db19d37aa0f63ad9782c  $deb" | sha256sum -c
+          sha256sum "$deb"
           sudo apt-get update && sudo apt-get install -y webkit2gtk-driver xvfb "$deb"
           export APP=/usr/bin/reqzap
           xvfb-run -a -s "-screen 0 1280x860x24" bash -c 'tauri-driver & sleep 3; node app-test.mjs'
       - if: runner.os == 'Windows'
         run: |
           exe="$(ls build/target/release/bundle/nsis/*.exe)"
-          echo "ff94f71cec30f30225faf28afa2615de29eb3867e63587842d556b6f4ed0e66c  $exe" | sha256sum -c
+          sha256sum "$exe"
           powershell -Command "Start-Process -Wait -FilePath '$exe' -ArgumentList '/S'"
           app="$(cygpath -u "$LOCALAPPDATA")/Reqzap/reqzap.exe"
           ls "$(dirname "$app")"
@@ -66,12 +99,15 @@ jobs:
   # GitHub gives up on a job that gets no free Mac within 15 minutes. So each round asks for three kinds of Mac,
   # and the next round starts only if none of the earlier ones got one.
   mac-1:
+    needs: wait
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, macos-15, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    env:
+      BUILD: ${{ needs.wait.outputs.build }}
     outputs:
       started: ${{ steps.here.outputs.started }}
     steps: &steps
@@ -79,10 +115,7 @@ jobs:
         run: echo "started=yes" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
       - run: gh run download "$BUILD" -R "$GITHUB_REPOSITORY" -n build-macOS -D build
-      # The disk image in the 0.2.0 draft release.
       - run: bash start-on-mac.sh
-        env:
-          SHA256: c949a15537f4f995ac83545148a54a7bab2614656c5e9460420b5cbf7c504114
       - if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -91,66 +124,76 @@ jobs:
           retention-days: 7
 
   mac-2:
-    needs: [mac-1]
-    if: always() && !contains(join(needs.*.outputs.started), 'yes')
+    needs: [wait, mac-1]
+    if: always() && needs.wait.result == 'success' && !contains(join(needs.*.outputs.started), 'yes')
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, macos-15, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    env:
+      BUILD: ${{ needs.wait.outputs.build }}
     outputs:
       started: ${{ steps.here.outputs.started }}
     steps: *steps
 
   mac-3:
-    needs: [mac-1, mac-2]
-    if: always() && !contains(join(needs.*.outputs.started), 'yes')
+    needs: [wait, mac-1, mac-2]
+    if: always() && needs.wait.result == 'success' && !contains(join(needs.*.outputs.started), 'yes')
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, macos-15, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    env:
+      BUILD: ${{ needs.wait.outputs.build }}
     outputs:
       started: ${{ steps.here.outputs.started }}
     steps: *steps
 
   mac-4:
-    needs: [mac-1, mac-2, mac-3]
-    if: always() && !contains(join(needs.*.outputs.started), 'yes')
+    needs: [wait, mac-1, mac-2, mac-3]
+    if: always() && needs.wait.result == 'success' && !contains(join(needs.*.outputs.started), 'yes')
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, macos-15, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    env:
+      BUILD: ${{ needs.wait.outputs.build }}
     outputs:
       started: ${{ steps.here.outputs.started }}
     steps: *steps
 
   mac-5:
-    needs: [mac-1, mac-2, mac-3, mac-4]
-    if: always() && !contains(join(needs.*.outputs.started), 'yes')
+    needs: [wait, mac-1, mac-2, mac-3, mac-4]
+    if: always() && needs.wait.result == 'success' && !contains(join(needs.*.outputs.started), 'yes')
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, macos-15, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    env:
+      BUILD: ${{ needs.wait.outputs.build }}
     outputs:
       started: ${{ steps.here.outputs.started }}
     steps: *steps
 
   mac-6:
-    needs: [mac-1, mac-2, mac-3, mac-4, mac-5]
-    if: always() && !contains(join(needs.*.outputs.started), 'yes')
+    needs: [wait, mac-1, mac-2, mac-3, mac-4, mac-5]
+    if: always() && needs.wait.result == 'success' && !contains(join(needs.*.outputs.started), 'yes')
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, macos-15, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    env:
+      BUILD: ${{ needs.wait.outputs.build }}
     outputs:
       started: ${{ steps.here.outputs.started }}
     steps: *steps

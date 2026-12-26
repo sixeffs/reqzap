@@ -2,7 +2,7 @@
 # Installs the finished app from its disk image, starts it and checks that a window opens.
 set -eu
 dmg="$(ls build/target/release/bundle/dmg/*.dmg)"
-echo "$SHA256  $dmg" | shasum -a 256 -c
+shasum -a 256 "$dmg"
 
 # The disk image asks people to accept the license before it opens.
 mkdir -p /tmp/disk out
@@ -12,7 +12,7 @@ if ! (yes || true) | PAGER=cat hdiutil attach "$dmg" -mountpoint /tmp/disk -nobr
   hdiutil attach /tmp/plain.cdr -mountpoint /tmp/disk -nobrowse > /dev/null
 fi
 cp -R /tmp/disk/Reqzap.app /Applications/
-codesign --verify --deep --strict --verbose=2 /Applications/Reqzap.app || echo "NOTE: the signature isn't complete"
+codesign --verify --deep --strict --verbose=2 /Applications/Reqzap.app
 
 open /Applications/Reqzap.app
 cat > windows.swift <<'S'
