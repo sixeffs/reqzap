@@ -63,10 +63,11 @@ jobs:
           path: out
           retention-days: 7
 
-  start-on-mac:
+  # GitHub cancels a job that gets no free Mac within 15 minutes, so there are more tries after the first.
+  mac-1:
     runs-on: macos-latest
     timeout-minutes: 15
-    steps:
+    steps: &steps
       - uses: actions/checkout@v7
       - run: gh run download "$BUILD" -R "$GITHUB_REPOSITORY" -n build-macOS -D build
       # The disk image in the 0.2.0 draft release.
@@ -77,5 +78,41 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: tried-macOS
+          overwrite: true
           path: out
           retention-days: 7
+
+  mac-2:
+    needs: mac-1
+    if: always() && needs.mac-1.result == 'cancelled'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps: *steps
+
+  mac-3:
+    needs: mac-2
+    if: always() && needs.mac-2.result == 'cancelled'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps: *steps
+
+  mac-4:
+    needs: mac-3
+    if: always() && needs.mac-3.result == 'cancelled'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps: *steps
+
+  mac-5:
+    needs: mac-4
+    if: always() && needs.mac-4.result == 'cancelled'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps: *steps
+
+  mac-6:
+    needs: mac-5
+    if: always() && needs.mac-5.result == 'cancelled'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps: *steps
