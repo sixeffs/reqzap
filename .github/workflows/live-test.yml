@@ -1,0 +1,75 @@
+name: Try the finished app
+on:
+  push:
+    branches: [live-test]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  # The build whose installers are in the 0.2.0 draft release.
+  BUILD: 51966305981
+
+jobs:
+  use:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      REQZAP_LIBRARY: ${{ github.workspace }}/library
+      OUT: ${{ github.workspace }}/out
+    steps:
+      - uses: actions/checkout@v7
+      - run: gh run download "$BUILD" -R "$GITHUB_REPOSITORY" -n "build-$RUNNER_OS" -D build && mkdir library
+      - run: cargo install tauri-driver --version 2.2.0 --locked
+      - if: runner.os == 'Linux'
+        run: |
+          deb="$(ls "$PWD"/build/target/release/bundle/deb/*.deb)"
+          echo "c5d6a2bbd562705520941917b0fd24b2c38d2eb2a754db19d37aa0f63ad9782c  $deb" | sha256sum -c
+          sudo apt-get update && sudo apt-get install -y webkit2gtk-driver xvfb "$deb"
+          tauri-driver & sleep 2
+          APP=/usr/bin/reqzap xvfb-run -a -s "-screen 0 1280x860x24" node app-test.mjs
+      - if: runner.os == 'Windows'
+        run: |
+          exe="$(ls build/target/release/bundle/nsis/*.exe)"
+          echo "ff94f71cec30f30225faf28afa2615de29eb3867e63587842d556b6f4ed0e66c  $exe" | sha256sum -c
+          powershell -Command "Start-Process -Wait -FilePath '$exe' -ArgumentList '/S'"
+          app="$(cygpath -u "$LOCALAPPDATA")/Reqzap/reqzap.exe"
+          ls "$(dirname "$app")"
+          tauri-driver --native-driver "$(cygpath -w "$EDGEWEBDRIVER")\\msedgedriver.exe" & sleep 2
+          APP="$(cygpath -w "$app")" node app-test.mjs
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tried-${{ runner.os }}
+          path: out
+          retention-days: 7
+
+  start-on-mac:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - run: gh run download "$BUILD" -R "$GITHUB_REPOSITORY" -n build-macOS -D build
+      - run: |
+          dmg="$(ls build/target/release/bundle/dmg/*.dmg)"
+          echo "c949a15537f4f995ac83545148a54a7bab2614656c5e9460420b5cbf7c504114  $dmg" | shasum -a 256 -c
+          hdiutil attach "$dmg" -mountpoint /tmp/reqzap -nobrowse
+          cp -R /tmp/reqzap/Reqzap.app /Applications/
+          open /Applications/Reqzap.app
+          sleep 20
+          pgrep -l reqzap
+          mkdir out && screencapture -x out/mac.png || true
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tried-macOS
+          path: out
+          retention-days: 7
