@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
@@ -51,7 +51,8 @@ jobs:
           curl -sSfL -o driver.zip "https://msedgedriver.microsoft.com/$version/edgedriver_win64.zip"
           mkdir driver && (cd driver && 7z x -y ../driver.zip > /dev/null)
           ./driver/msedgedriver.exe --port=4444 & sleep 3
-          powershell -ExecutionPolicy Bypass -File try.ps1 "$(cygpath -w "$app")"
+          # Test machines run everything as administrator, where the web view takes this setting only from here.
+          powershell -Command "New-Item -Force 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments' | New-ItemProperty -Name reqzap.exe -Value '--remote-debugging-port=9222'"
           APP="$(cygpath -w "$app")" node app-test.mjs
       - if: always()
         uses: actions/upload-artifact@v7

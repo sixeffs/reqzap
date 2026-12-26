@@ -109,7 +109,7 @@ let running;
 const open = async () => {
   let wanted = { "tauri:options": { application: APP } };
   if (WINDOWS) {
-    running = spawn(APP, { stdio: "inherit", env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9222" } });
+    running = spawn(APP, { stdio: "inherit" });
     running.on("exit", (code) => console.log(`The app closed with code ${code}`));
     for (let i = 0; ; i++) {
       if (await fetch("http://127.0.0.1:9222/json/version").then((r) => r.ok, () => false)) break;
