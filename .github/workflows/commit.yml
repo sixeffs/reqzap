@@ -1,0 +1,80 @@
+name: Commit as the bot
+# Makes one commit as the project's bot, so that it is signed by GitHub and shows as Verified.
+# README.md on this branch says how to use it.
+on:
+  push:
+    branches: [bot]
+    paths: [request.json]
+
+# The bot's access comes from a policy in its settings that trusts only this file on this branch.
+# There is no private key or other secret, and nothing from the requested code is run here.
+permissions:
+  id-token: write
+
+concurrency: bot
+
+jobs:
+  commit:
+    if: github.repository_owner == 'sixeffs'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: bot
+        with:
+          client-id: CLIENT_ID
+          permission-contents: write
+      - name: Commit
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          REPO: repos/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          stop() { echo "::error::$1"; exit 1; }
+          request="$(gh api "$REPO/contents/request.json?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw+json")"
+          from="$(jq -er .from <<< "$request")"
+          onto="$(jq -r '.onto // ""' <<< "$request")"
+          to="$(jq -er .to <<< "$request")"
+
+          name='[0-9A-Za-z][0-9A-Za-z.-]*'
+          [[ "$from" =~ ^(draft|release)/$name$ ]] || stop "\"from\" must be a draft/ or release/ branch."
+          if [ -n "$onto" ]; then
+            [[ "$onto" =~ ^(master|release/$name)$ ]] || stop "\"onto\" must be master or a release/ branch."
+            [[ "$to" =~ ^release/$name$ ]] || stop "\"to\" must be a release/ branch."
+          else
+            [ "$to" = master ] || stop "Only the very first commit, to master, can leave out \"onto\"."
+          fi
+
+          commit_of() { gh api "$REPO/git/ref/heads/$1" --jq .object.sha; }
+          tree_of() { gh api "$REPO/git/commits/$1" --jq .tree.sha; }
+
+          source="$(gh api "$REPO/git/commits/$(commit_of "$from")")"
+          count="$(jq '.parents | length' <<< "$source")"
+          if [ -n "$onto" ]; then
+            [ "$count" = 1 ] || stop "$from must end in a normal commit, not a merge."
+            base="$(commit_of "$onto")"
+            # Otherwise the new commit would undo whatever $onto has and $from doesn't.
+            [ "$(tree_of "$(jq -r '.parents[0].sha' <<< "$source")")" = "$(tree_of "$base")" ] ||
+              stop "$from must be exactly one commit on top of the files in $onto."
+            parents="[\"$base\"]"
+          else
+            [ "$count" = 0 ] || stop "$from must be a single commit without a parent."
+            parents="[]"
+          fi
+
+          # GitHub signs it only when no author, committer or date is given.
+          made="$(jq --argjson parents "$parents" '{message, tree: .tree.sha, parents: $parents}' <<< "$source" |
+            gh api -X POST "$REPO/git/commits" --input -)"
+          sha="$(jq -r .sha <<< "$made")"
+          [ "$(jq -r .verification.verified <<< "$made")" = true ] ||
+            stop "GitHub didn't verify $sha: $(jq -r .verification.reason <<< "$made"). No branch was changed."
+
+          # Creating a branch fails if it already exists, so the first commit can never replace master.
+          if [ -n "$onto" ] && old="$(commit_of "$to" 2> /dev/null)"; then
+            echo "$to was at $old."
+            gh api -X PATCH "$REPO/git/refs/heads/$to" -f sha="$sha" -F force=true --silent
+          else
+            gh api -X POST "$REPO/git/refs" -f ref="refs/heads/$to" -f sha="$sha" --silent
+          fi
+          if [[ "$from" == draft/* ]]; then gh api -X DELETE "$REPO/git/refs/heads/$from" --silent; fi
+          echo "$to is now $sha by $(jq -r '.author | "\(.name) <\(.email)>"' <<< "$made"), verified." | tee -a "$GITHUB_STEP_SUMMARY"
