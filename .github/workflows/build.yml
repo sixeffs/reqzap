@@ -1,0 +1,96 @@
+name: Build
+# A new version goes to a branch called release/VERSION first. That builds and tests it on every
+# system, and makes a draft release to try. Merging the branch into master publishes that same draft.
+on:
+  push:
+    branches: [master, "release/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+jobs:
+  # Nothing here runs in a private copy of this repository, where build minutes are limited.
+  changelog:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: node scripts/changelog.mjs
+
+  # Release branches were already built when they were pushed, so their pull requests and master aren't built again.
+  build:
+    needs: changelog
+    if: >-
+      github.ref != 'refs/heads/master' &&
+      !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') &&
+      github.event.pull_request.head.repo.full_name == github.repository)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: rustup update stable && rustup default stable && rustup target add wasm32-wasip2
+      # Keeps compiled dependencies between runs, which is most of the build time.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            modules
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf
+      - run: npm ci
+      - run: npm run licenses
+      - run: npm run modules
+      - run: cargo build --release --target wasm32-wasip2
+        working-directory: modules
+      - run: cargo test -p reqzap-core
+      - run: npm run bundle
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-${{ runner.os }}
+          retention-days: 7
+          path: |
+            target/release/bundle/*/*.deb
+            target/release/bundle/*/*.exe
+            target/release/bundle/*/*.dmg
+            registry/*
+
+  # Only people who can write to this repository see a draft.
+  draft:
+    needs: build
+    if: github.event_name != 'pull_request' && startsWith(github.ref, 'refs/heads/release/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash scripts/release.sh draft
+
+  publish:
+    needs: changelog
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash scripts/release.sh publish
