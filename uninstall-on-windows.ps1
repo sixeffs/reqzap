@@ -6,10 +6,25 @@ $app = "$env:LOCALAPPDATA\Reqzap"
 $library = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "Reqzap"
 $neighbor = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "not-reqzap.txt"
 $credential = "Reqzap saved secrets"
+$data = "$env:LOCALAPPDATA\io.github.sixeffs.reqzap", "$env:APPDATA\io.github.sixeffs.reqzap"
 
 Add-Type @"
 using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
 public static class Win {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Credential {
+    public uint Flags, Type; public string TargetName, Comment; public long LastWritten; public uint BlobSize; public IntPtr Blob;
+    public uint Persist, AttributeCount; public IntPtr Attributes; public string TargetAlias, UserName;
+  }
+  [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CredWriteW(ref Credential c, uint flags);
+  [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CredReadW(string target, uint type, uint flags, out IntPtr c);
+  [DllImport("advapi32.dll")] static extern void CredFree(IntPtr c);
+  public static void MakeCredential(string target) {
+    var c = new Credential { Type = 1, TargetName = target, UserName = "demo", Persist = 2 };
+    if (!CredWriteW(ref c, 0)) throw new Exception("CredWrite failed: " + Marshal.GetLastWin32Error());
+  }
+  public static bool HasCredential(string target) {
+    IntPtr c; if (!CredReadW(target, 1, 0, out c)) return false; CredFree(c); return true;
+  }
   delegate bool Each(IntPtr w, IntPtr p);
   [DllImport("user32.dll")] static extern bool EnumWindows(Each f, IntPtr p);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
@@ -37,7 +52,7 @@ public static class Win {
 "@
 
 function Want($condition, $what) { if (-not $condition) { throw $what } }
-function Has-Credential { [bool]((cmdkey "/list:$credential") -match "target=$credential") }
+function Has-Credential { [Win]::HasCredential($credential) }
 
 function Prepare {
   $done = Start-Process -Wait -PassThru $Installer "/S"
@@ -45,7 +60,7 @@ function Prepare {
   New-Item -ItemType Directory -Force "$library\Demo" | Out-Null
   Set-Content "$library\Demo\request.yml" "made-up"
   Set-Content $neighbor "made-up"
-  cmdkey "/generic:$credential" /user:demo /pass:made-up | Out-Null
+  [Win]::MakeCredential($credential)
   Want (Has-Credential) "The demo credential wasn't made."
 }
 
@@ -68,7 +83,8 @@ function Uninstall([string[]]$Options, [int]$Answer = 0) {
         [Win]::Click($w, $Answer)
       } elseif (-not $Options -and [Win]::Has($w, 1)) { [Win]::Click($w, 1) }
     }
-    if ($open.Count -or (Test-Path "$app\reqzap.exe")) { $quiet = 0 } else { $quiet++ }
+    $busy = Get-Process | Where-Object { $_.Name -match '^(uninstall|Un|Un_[A-Z]|Au_)$' }
+    if ($open.Count -or $busy -or (Test-Path "$app\reqzap.exe")) { $quiet = 0 } else { $quiet++ }
   }
   @{ Asked = $asked; Windows = $windows }
 }
@@ -110,6 +126,23 @@ Test "uninstall by hand, answer Yes" {
   $bin = (New-Object -ComObject Shell.Application).Namespace(10).Items() | Where-Object { $_.Name -eq "Reqzap" }
   Want $bin "The folder isn't in the Recycle Bin."
   "folder is in the Recycle Bin, other files untouched"
+}
+foreach ($closeFirst in $true, $false) {
+  Test "uninstall right after use, app $(if ($closeFirst) { 'just closed' } else { 'still open' })" {
+    $running = Start-Process -PassThru "$app\reqzap.exe"
+    $end = (Get-Date).AddSeconds(40)
+    while (($data | Where-Object { -not (Test-Path $_) }) -and (Get-Date) -lt $end) { Start-Sleep 1 }
+    Start-Sleep 4
+    Want (-not $running.HasExited) "The app didn't stay open."
+    $made = $data | Where-Object { Test-Path $_ }
+    Want ($made.Count -eq 2) "The app didn't make both of its folders: $made"
+    if ($closeFirst) { $running.CloseMainWindow() | Out-Null; $running.WaitForExit(15000) | Out-Null }
+    Uninstall @("/S", "/DELETEAPPDATA") | Out-Null
+    & $kept
+    $left = $data | Where-Object { Test-Path $_ } | ForEach-Object { Get-ChildItem -Recurse -Force $_ | Select-Object -First 15 -ExpandProperty FullName; $_ }
+    Want (-not $left) "Left behind: $($left -join ', ')"
+    "both app folders are gone, requests kept"
+  }
 }
 Write-Host "$script:failed failed"
 exit [int]($script:failed -gt 0)

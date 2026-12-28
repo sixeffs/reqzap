@@ -94,6 +94,14 @@ jobs:
           powershell -Command "New-Item -Force 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments' | New-ItemProperty -Name reqzap.exe -Value '--remote-debugging-port=9222'"
           export APP_FOLDERS="$APPDATA\\io.github.sixeffs.reqzap;$LOCALAPPDATA\\io.github.sixeffs.reqzap"
           APP="$(cygpath -w "$app")" node app-test.mjs
+      # The first installer is an earlier 0.2.0 build, to see whether this test can notice the problem.
+      - if: always() && runner.os == 'Windows'
+        timeout-minutes: 12
+        run: |
+          powershell -Command "Get-Process reqzap, msedgedriver -ErrorAction SilentlyContinue | Stop-Process -Force"
+          ./driver/msedgedriver.exe --port=4444 & sleep 3
+          gh run download 52017665312 -R "$GITHUB_REPOSITORY" -n build-Windows -D earlier || true
+          node typed-text-on-windows.mjs $(ls earlier/target/release/bundle/nsis/*.exe) build/target/release/bundle/nsis/*.exe
       - if: always() && runner.os == 'Windows'
         shell: powershell
         run: |
