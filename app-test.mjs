@@ -86,7 +86,7 @@ async function test(name, work) {
     const note = await work();
     results.push(["PASS", name, note ?? ""]);
   } catch (e) {
-    const seen = await visible("dialog[open], .error, .toast, .warning").catch((x) => x.message);
+    const seen = await visible("dialog[open], .error, .toast, .important, .warning").catch((x) => x.message);
     results.push(["FAIL", name, `${e.message} [on screen: ${short(seen)}]`]);
     await shot(`failed-${name.replace(/\W+/g, "-")}`).catch(() => {});
     await press("\uE00C").catch(() => {});
@@ -129,6 +129,35 @@ const files = (dir) => readdirSync(dir).flatMap((f) => (statSync(join(dir, f)).i
 
 await open();
 const ECHO = process.env.ECHO ?? "https://postman-echo.com";
+const openVariables = async () => { await click(field("Variables for Live test")); await el(`//dialog[@open]${field("Variable 1 name")}`); };
+const TOUR = '//dialog[@open][@class="tour"]';
+await test("tour: comes back until it is skipped", async () => {
+  await el(TOUR, 20000);
+  await shot("tour-start");
+  await press("\uE00C");
+  await sleep(500);
+  want(!(await has(TOUR)), "Escape didn't close the tour");
+  await close();
+  await sleep(1500);
+  await open();
+  await el(TOUR, 20000);
+  const titles = [];
+  for (;;) {
+    titles.push(await js(`return document.querySelector("dialog.tour h2").innerText`));
+    if (await has(`${TOUR}${btn("Done")}`)) break;
+    want(await has(`${TOUR}${btn("Skip tour")}`), "The tour can't be skipped here");
+    if (titles.length === 5) await shot("tour-variables");
+    await click(`${TOUR}//button[@class="primary"]`);
+    await sleep(250);
+  }
+  await shot("tour-secrets");
+  want(await js(`return document.querySelector('dialog.tour input[name="secrets"]').checked`), "Secrets aren't forgotten by default");
+  await click(`${TOUR}${btn("Back")}`);
+  await click(`${TOUR}${btn("Skip tour")}`);
+  await sleep(300);
+  want(!(await has(TOUR)), "Skip didn't close the tour");
+  return titles.join(", ");
+});
 const NAMES = { "Live events": "Events", GraphQL: "GraphQL", gRPC: "gRPC", SOAP: "SOAP", WebSocket: "WebSocket", "Import from cURL": "", "Import from Postman": "" };
 
 await test("modules: list and install all seven", async () => {
@@ -197,7 +226,13 @@ async function get() {
 await test("http: 404 is shown as an answer", async () => { await get(); const a = await send(`${ECHO}/status/404`); want(a.status.startsWith("404"), a.status); return a.status.trim(); });
 await test("http: gzip is unpacked", async () => { const a = await send(`${ECHO}/gzip`); want(a.body.includes("gzipped"), short(a.status + a.body)); });
 await test("http: wrong address gives a clear error", async () => {
-  try { await send("https://no-such-host.invalid/"); } catch (e) { want(e.message.startsWith("App says"), e.message); return short(e.message); }
+  try { await send("https://no-such-host.invalid/"); } catch (e) {
+    want(e.message.includes("This address can't be found") && e.message.includes("no-such-host.invalid"), e.message);
+    await shot("error");
+    await click('//div[@class="error"]//summary');
+    want((await visible(".error")).includes("error sending request"), "The technical details are missing");
+    return short(e.message);
+  }
   throw new Error("No error was shown");
 });
 
@@ -208,7 +243,7 @@ await test("library: save, variables, secret, reopen", async () => {
   await type('//input[@id="save-name"]', "Echo with variables");
   await type('//input[@id="save-new-collection"]', "Live test");
   await click('//dialog[@open]//footer//button[@class="primary"]');
-  await click(field("Variables for Live test"));
+  await openVariables();
   const rows = [["base", ECHO], ["who", "Ada"], ["api_key", "not-a-real-key-123"]];
   for (const [i, [name, value]] of rows.entries()) {
     await type(field(`Variable ${i + 1} name`), name);
@@ -226,6 +261,15 @@ await test("library: save, variables, secret, reopen", async () => {
   want(!text.includes("not-a-real-key-123"), "THE SECRET VALUE IS ON DISK");
   return `${all.length} files; the secret isn't in them`;
 });
+await test("variables: a missing one is explained and can be added", async () => {
+  try { await send("{{base}}/get?x={{missing}}"); throw new Error("It was sent"); } catch (e) { want(e.message.includes("{{missing}} has no value"), e.message); }
+  await shot("missing-variable");
+  await click(btn("Add its value"));
+  await el(`//dialog[@open]${field("Variable 1 name")}`);
+  want((await visible("dialog[open]")).includes("Variables for Live test"), await visible("dialog[open]"));
+  await click(`//dialog[@open]${btn("Cancel")}`);
+  await type(field("Address"), "{{base}}/get?who={{who}}&key={{api_key}}");
+});
 await test("library: find window and Ctrl Enter", async () => {
   await click('//button[@aria-label="New request"]');
   await press(CTRL, "k");
@@ -238,15 +282,54 @@ await test("library: find window and Ctrl Enter", async () => {
   await el('//section[@class="answer"]', 30000);
   want((await visible(".verdict strong")).startsWith("200"), await visible(".result"));
 });
-await test("look: light, dark, system and side bar", async () => {
+async function saveAs(name, url) {
+  await click('//button[@aria-label="New request"]');
+  if (await has(btn("Discard"), 500)) await click(btn("Discard"));
+  await type(field("Address"), url);
+  await press(CTRL, "s");
+  await type('//input[@id="save-name"]', name);
+}
+const DIALOG = "//dialog[@open]";
+const saved = (name) => has(`//aside//button[@class="open"][normalize-space(span)="${name}"]`);
+await test("library: a used name is asked about", async () => {
+  await saveAs("echo WITH variables", `${ECHO}/get`);
+  await click(`${DIALOG}//footer//button[@class="primary"]`);
+  want((await visible("dialog[open]")).includes("already exists"), await visible("dialog[open]"));
+  await shot("same-name");
+  await click(`${DIALOG}${btn("Use another name")}`);
+  await click(`${DIALOG}//footer//button[@class="primary"]`);
+  await sleep(500);
+  const list = await visible("aside.library");
+  want(/echo WITH variables 2/i.test(list), list);
+});
+await test("library: a secret header is left out with a notice", async () => {
+  await saveAs("Secret header", `${ECHO}/get`);
+  await click(`${DIALOG}${btn("Cancel")}`);
+  await click('//section[@class="compose"]//button[starts-with(normalize-space(.),"Headers")]');
+  await type(field("Header 1 name"), "Authorization");
+  await type(field("Header 1 value"), "Bearer not-a-real-token");
+  await press(CTRL, "s");
+  await type('//input[@id="save-name"]', "Secret header");
+  await click(`${DIALOG}//footer//button[@class="primary"]`);
+  await el('//section[@class="important"]');
+  want((await visible(".important")).includes("The value of Authorization was not saved"), await visible(".important"));
+  await shot("secret-notice");
+  await click(btn("Got it"));
+  want(!files(LIB).some((f) => readFileSync(f, "utf8").includes("not-a-real-token")), "THE TOKEN IS ON DISK");
+});
+await test("look: settings, light, dark, system and side bar", async () => {
   const seen = [];
-  for (let i = 0; i < 3; i++) {
+  await click(btn("Settings"));
+  for (const name of ["Light", "Dark", "Same as system"]) {
+    await click(`${DIALOG}${btn(name)}`);
+    await sleep(200);
     seen.push(await js(`return document.documentElement.dataset.theme`));
     await shot(`theme-${seen.at(-1)}`);
-    await click('//nav[@class="rail"]/button[@class="icon"]');
-    await sleep(200);
   }
-  want(new Set(seen).size === 3, seen.join());
+  want(seen.join() === "light,dark,system", seen.join());
+  want((await visible("dialog[open]")).includes("Show the tour again"), "The tour can't be started again");
+  await press("\uE00C");
+  await sleep(300);
   await click(field("Show or hide saved requests"));
   want(!(await has('//aside[@class="library"]')), "The list didn't hide");
   await click(field("Show or hide saved requests"));
@@ -303,6 +386,7 @@ await test("live events", async () => {
   return first(["postman-echo.com", () => listen(process.env.SSE ?? "https://postman-echo.com/server-events/3")], ["httpbingo.org", () => listen("https://httpbingo.org/sse?count=3&duration=3s")], ["sse.dev", () => listen("https://sse.dev/test")]);
 });
 const words = (v) => `<soap:Envelope xmlns:soap="${v === 1 ? "http://schemas.xmlsoap.org/soap/envelope/" : "http://www.w3.org/2003/05/soap-envelope"}"><soap:Body><NumberToWords xmlns="http://www.dataaccess.com/webservicesserver/"><ubiNum>42</ubiNum></NumberToWords></soap:Body></soap:Envelope>`;
+const hello = `<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><HelloRequest xmlns="http://learnwebservices.com/services/hello"><Name>Ada</Name></HelloRequest></soap:Body></soap:Envelope>`;
 const add = (v) => `<soap:Envelope xmlns:soap="${v === 1 ? "http://schemas.xmlsoap.org/soap/envelope/" : "http://www.w3.org/2003/05/soap-envelope"}"><soap:Body><Add xmlns="http://tempuri.org/"><intA>40</intA><intB>2</intB></Add></soap:Body></soap:Envelope>`;
 for (const v of [1, 2]) {
   await test(`soap 1.${v}`, async () => {
@@ -316,6 +400,7 @@ for (const v of [1, 2]) {
       return short(a.body);
     };
     return first(
+      ...(v === 1 ? [["learnwebservices.com", () => ask(process.env.SOAP ?? "https://apps.learnwebservices.com/services/hello", "", hello, process.env.SOAP ? "" : "Hello Ada!")]] : []),
       ["dataaccess.com", () => ask(process.env.SOAP ?? "https://www.dataaccess.com/webservicesserver/NumberConversion.wso", "", words(v), "forty two")],
       ["dneonline.com", () => ask("http://www.dneonline.com/calculator.asmx", "http://tempuri.org/Add", add(v), "<AddResult>42<")],
     );
@@ -400,20 +485,119 @@ await test("import from Postman, then send", async () => {
   return found;
 });
 
+await test("import: the same collection twice doesn't make a duplicate", async () => {
+  await go("HTTP");
+  await click('//aside//button[@aria-label="Import requests"]');
+  await click(`${DIALOG}//nav//button[.="cURL"]`);
+  await type('//textarea[@id="import-text"]', `curl '${ECHO}/get'`);
+  await click(`${DIALOG}${btn("Continue")}`);
+  await type('//input[@id="import-name"]', "from CURL");
+  await click(`${DIALOG}${btn("Save")}`);
+  await el(`${DIALOG}${btn("Save into it")}`);
+  await shot("same-collection");
+  await click(`${DIALOG}${btn("Save into it")}`);
+  await sleep(800);
+  const names = await js(`return [...document.querySelectorAll("aside.library summary")].map(n => n.innerText.trim())`);
+  want(names.filter((n) => /from curl/i.test(n)).length === 1, names.join(", "));
+  return names.join(", ");
+});
+await test("library: deleting the last request asks about the collection", async () => {
+  const inside = '//aside//details[contains(summary,"From curl")]';
+  const labels = await js(`return [...document.querySelectorAll("aside.library details")].find(d => /From curl/.test(d.querySelector("summary").innerText)).querySelectorAll("li").length`);
+  for (let left = labels; left > 0; left--) {
+    await click(`(${inside}//button[starts-with(@aria-label,"Delete ")])[1]`);
+    const text = await visible("dialog[open]");
+    if (left > 1) await click(`${DIALOG}${btn("Delete")}`);
+    else {
+      want(text.includes("Keep collection") && text.includes("Delete both"), text);
+      await shot("last-request");
+      await click(`${DIALOG}${btn("Delete both")}`);
+    }
+    await sleep(600);
+  }
+  want(!(await visible("aside.library")).includes("From curl"), await visible("aside.library"));
+});
+await test("library: requests removed in the folder are noticed at the start", async () => {
+  await close();
+  await sleep(1500);
+  mkdirSync(join(LIB, "Emptied"));
+  writeFileSync(join(LIB, "Emptied", "opencollection.yml"), "opencollection: 1.0.0\ninfo:\n  name: Emptied\n");
+  await open();
+  await el(`${DIALOG}${btn("Delete it")}`, 20000);
+  want((await visible("dialog[open]")).includes("Emptied is empty"), await visible("dialog[open]"));
+  await shot("empty-at-start");
+  await click(`${DIALOG}${btn("Delete it")}`);
+  await sleep(600);
+  want(!readdirSync(LIB).includes("Emptied"), "The folder is still there");
+});
+
 await test("restart keeps modules and requests, not the secret", async () => {
   await close();
   await sleep(1500);
   await open();
   await sleep(1500);
+  want(!(await has(TOUR)), "The tour came back after it was skipped");
   const rail = await visible("nav.rail");
   want(["GraphQL", "WebSocket", "SOAP", "gRPC", "Events"].every((n) => rail.includes(n)), `modules are gone: ${rail}`);
   await openSaved("Echo with variables");
   await sleep(500);
-  await click(field("Variables for Live test"));
+  await openVariables();
   const rows = await js(`return [...document.querySelectorAll('dialog[open] .row')].map(r => [...r.querySelectorAll('input')].map(i => i.type === 'checkbox' ? i.checked : i.value))`);
   const key = rows.find((r) => r[0] === "api_key");
   want(key && key[1] === "" && key[2] === true, JSON.stringify(rows));
   await press("\uE00C");
+});
+await test("secrets: saved encrypted, then deleted", async () => {
+  const choose = async (label) => { await click(btn("Settings")); await click(`${DIALOG}//label[contains(.,"${label}")]//input`); await sleep(1500); };
+  const secret = async () => {
+    await openSaved("Echo with variables");
+    if (await has(btn("Discard"), 500)) await click(btn("Discard"));
+    await sleep(500);
+    await openVariables();
+    const value = await js(`return document.querySelector('dialog[open] input[aria-label="Variable 3 value"]').value`);
+    return value;
+  };
+  await choose("Save them encrypted on this computer");
+  const on = await js(`return document.querySelectorAll('dialog[open] input[name="secrets"]')[1].checked`);
+  await shot("secrets-on");
+  const said = await visible("dialog[open] .warning");
+  await press("\uE00C");
+  await sleep(300);
+  if (!on) {
+    want(process.platform === "linux" && !process.env.KEYRING && said.includes("can't be saved on this computer"), `It didn't turn on: ${said}`);
+    return `no password store here, and the app says so: ${short(said)}`;
+  }
+  want((await secret()) === "", "The secret was there before it was typed");
+  await type(field("Variable 3 value"), "plum-secret-7319");
+  await click(`${DIALOG}//footer//button[@class="primary"]`);
+  await sleep(800);
+  await close();
+  await sleep(1500);
+  await open();
+  await sleep(1500);
+  want((await secret()) === "plum-secret-7319", "The secret didn't come back after a restart");
+  await press("\uE00C");
+  const places = [LIB, ...(process.env.APP_FOLDERS ?? "").split(";").filter(Boolean)];
+  const app = places.flatMap((f) => { try { return files(f); } catch { return []; } });
+  let checked = 0;
+  for (const f of app) {
+    let bytes;
+    try { bytes = readFileSync(f); } catch { continue; }
+    checked++;
+    want(!bytes.includes("plum-secret-7319"), `THE SECRET IS READABLE IN ${f}`);
+  }
+  await sleep(300);
+  await choose("Forget them");
+  await click(`${DIALOG}${btn("Delete saved secrets")}`);
+  await sleep(800);
+  await press("\uE00C");
+  await close();
+  await sleep(1500);
+  await open();
+  await sleep(1500);
+  want((await secret()) === "", "The secret is still there after it was deleted");
+  await press("\uE00C");
+  return `back after a restart, not readable in ${checked} files, gone after turning it off`;
 });
 await test("modules: remove one", async () => {
   await click('//button[@class="add"]');
