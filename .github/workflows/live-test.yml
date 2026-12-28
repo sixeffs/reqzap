@@ -7,6 +7,10 @@ permissions:
   contents: read
   actions: read
 
+concurrency:
+  group: live-test
+  cancel-in-progress: true
+
 env:
   GH_TOKEN: ${{ github.token }}
   BRANCH: release/0.2.0
@@ -25,11 +29,18 @@ jobs:
     steps:
       - id: find
         run: |
-          commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$BRANCH" --jq .sha)"
-          echo "Waiting for the build of $commit"
           runs="repos/$GITHUB_REPOSITORY/actions/runs"
-          again=0
+          # An earlier try would wait for an older commit, and could start that build again over the newest one.
+          for old in $(gh api "$runs?branch=live-test&per_page=20" --jq '.workflow_runs[] | select(.status != "completed" and .id < '"$GITHUB_RUN_ID"') | .id'); do
+            gh api -X POST "$runs/$old/cancel" --silent || true
+          done
+          commit=
           while true; do
+            newest="$(gh api "repos/$GITHUB_REPOSITORY/commits/$BRANCH" --jq .sha)"
+            if [ "$newest" != "$commit" ]; then
+              commit="$newest"; again=0
+              echo "Waiting for the build of $commit"
+            fi
             read -r build status result <<< "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?head_sha=$commit&event=push&branch=$BRANCH" \
               --jq '.workflow_runs[0] | "\(.id) \(.status) \(.conclusion)"')"
             if [ "$status" = completed ]; then
