@@ -601,6 +601,8 @@ await test("secrets: saved encrypted, then deleted", async () => {
 });
 await test("modules: remove one", async () => {
   await click('//button[@class="add"]');
+  // The buttons are off while the list loads, so a click just then does nothing.
+  await el('//li[.//h3[.="GraphQL"]]//button[normalize-space(.)="Installed"]', 40000);
   await click('//li[.//h3[.="GraphQL"]]//button[normalize-space(.)="Remove"]', 20000);
   await el('//li[.//h3[.="GraphQL"]]//button[normalize-space(.)="Install"]', 20000);
   want(!(await visible("nav.rail")).includes("GraphQL"), "GraphQL is still in the side bar");

@@ -1,8 +1,8 @@
 // Types made-up text, removes the app with its data, installs it again, and looks whether any of that text is still there.
 //   node typed-text-on-windows.mjs INSTALLER...
 import { spawn, execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, copyFileSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync, copyFileSync, mkdirSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 const LOCAL = process.env.LOCALAPPDATA;
@@ -10,7 +10,7 @@ const HOME = join(LOCAL, "Reqzap");
 const DATA = [join(LOCAL, "io.github.sixeffs.reqzap"), join(process.env.APPDATA, "io.github.sixeffs.reqzap")];
 const MARK = "zqplum";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const ps = (script) => execFileSync("powershell", ["-NoProfile", "-Command", script], { encoding: "utf8" });
+const ps = (script) => execFileSync("powershell", ["-NoProfile", "-Command", `${script}; exit 0`], { encoding: "utf8" });
 const wd = async (method, path, body) => {
   const r = await fetch(`http://127.0.0.1:4444${path}`, { method, body: body && JSON.stringify(body) });
   const { value } = await r.json();
@@ -60,11 +60,14 @@ const files = (dir) => existsSync(dir) ? readdirSync(dir, { withFileTypes: true 
 function remembered() {
   const all = DATA.flatMap(files);
   const suggestions = all.filter((f) => f.endsWith("Web Data")).flatMap((f) => {
-    mkdirSync("copy", { recursive: true });
+    rmSync("copy", { recursive: true, force: true });
+    mkdirSync("copy");
     copyFileSync(f, "copy/web.db");
     for (const extra of ["-wal", "-journal"]) if (existsSync(f + extra)) copyFileSync(f + extra, `copy/web.db${extra}`);
     const db = new DatabaseSync("copy/web.db");
-    const rows = db.prepare("select name, value from autofill").all().map((r) => `${r.name || "(no name)"}=${r.value}`);
+    // Edge has a few tables for this, all named alike.
+    const tables = db.prepare("select name from sqlite_master where type = 'table' and name like 'autofill%'").all();
+    const rows = tables.flatMap(({ name }) => db.prepare(`select * from "${name}"`).all().map((r) => `${name}: ${Object.values(r).join(",")}`)).filter((r) => r.toLowerCase().includes(MARK));
     db.close();
     return rows;
   });
@@ -73,10 +76,12 @@ function remembered() {
 }
 
 let failed = 0;
-for (const installer of process.argv.slice(2)) {
+const installers = process.argv.slice(2).map((f) => resolve(f));
+for (const installer of installers) {
   console.log(`== ${installer}`);
   try {
     if (existsSync(join(HOME, "uninstall.exe"))) await remove();
+    for (const d of DATA) rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 });
     execFileSync(installer, ["/S"]);
     await start();
     await click('//button[@class="add"]');
@@ -101,8 +106,7 @@ for (const installer of process.argv.slice(2)) {
       await sleep(5000);
     }
     await stop();
-    await sleep(500);
-    // Removed at once, as after a quick close. What was remembered is read from a copy first.
+    await sleep(3000);
     const before = remembered();
     console.log(`   after use: ${before.suggestions.length} remembered for suggestions: ${before.suggestions.join(" | ") || "none"}; in files: ${before.holding.join(" | ") || "none"}`);
     await remove();
@@ -117,15 +121,16 @@ for (const installer of process.argv.slice(2)) {
     const shown = await js(`return [...document.querySelectorAll("input,textarea,.cm-content")].map(n => n.value ?? n.innerText).join("|") + JSON.stringify(localStorage)`);
     const rail = await js(`return document.querySelector("nav.rail").innerText.replace(/\\s+/g, " ")`);
     await stop();
+    await sleep(3000);
     const after = remembered();
     console.log(`   after reinstalling: side bar "${rail}"; ${after.suggestions.length} remembered: ${after.suggestions.join(" | ") || "none"}; in files: ${after.holding.join(" | ") || "none"}`);
     const bad = shown.includes(MARK) || after.suggestions.some((r) => r.includes(MARK)) || after.holding.length || left.length || before.suggestions.some((r) => r.includes(MARK));
     console.log(`${bad ? "FAIL" : "PASS"} | typed text is gone after reinstalling, and never remembered for suggestions`);
     // Only the newest installer has to pass. An older one shows whether this test can see the problem.
-    if (installer === process.argv.at(-1)) failed = bad ? 1 : 0;
+    if (installer === installers.at(-1)) failed = bad ? 1 : 0;
   } catch (e) {
-    console.log(`FAIL | ${e.message}`);
-    if (installer === process.argv.at(-1)) failed = 1;
+    console.log(`FAIL | ${e.message} [on screen: ${await js("return document.body.innerText").then((t) => t.replace(/\s+/g, " ").slice(0, 400), () => "nothing")}]`);
+    if (installer === installers.at(-1)) failed = 1;
     await stop();
   }
 }
