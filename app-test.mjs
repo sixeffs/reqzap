@@ -637,6 +637,28 @@ await test("modules: remove one", async () => {
   await shot("modules-removed");
 });
 
+await test("modules: one that is installed again starts empty", async () => {
+  const row = '//li[.//h3[.="SOAP"]]';
+  await go("SOAP");
+  if (await has(btn("Discard"), 300)) await click(btn("Discard"));
+  await type(field("Address"), "https://left.behind.example/");
+  await click('//button[@class="add"]');
+  await el(`${row}${btn("Installed")}`, 40000);
+  await click(`${row}${btn("Remove")}`);
+  await el(`${DIALOG}${btn("Discard")}`);
+  want((await visible("dialog[open]")).includes("your open SOAP request"), await visible("dialog[open]"));
+  await click(`${DIALOG}${btn("Keep editing")}`);
+  await sleep(300);
+  want((await visible("nav.rail")).includes("SOAP"), "SOAP was removed although the answer was no");
+  await click(`${row}${btn("Remove")}`);
+  await click(`${DIALOG}${btn("Discard")}`);
+  await click(`${row}${btn("Install")}`, 20000);
+  await click(`${DIALOG}${btn("Install")}`, 40000);
+  await el(`//nav[@class="rail"]${btn("SOAP")}`, 40000);
+  await go("SOAP");
+  const address = await js("return arguments[0].value", { [ID]: await el(field("Address")) });
+  want(address === "", `The old address is still there: ${address}`);
+});
 await test("folder: move, leave, and come back", async () => {
   const [work, other] = ["Chosen folder & 日本", "Second folder"].map((n) => join(dirname(LIB), n));
   const has1 = (dir) => existsSync(join(dir, "Live test", "opencollection.yml"));
