@@ -4,6 +4,7 @@ $ErrorActionPreference = "Stop"
 New-Item -ItemType Directory -Force $Out | Out-Null
 $app = "$env:LOCALAPPDATA\Reqzap"
 $library = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "Reqzap"
+$chosen = "$env:USERPROFILE\Chosen folder & $([char]0x65E5)"
 $neighbor = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "not-reqzap.txt"
 $credential = "Reqzap saved secrets"
 $data = "$env:LOCALAPPDATA\io.github.sixeffs.reqzap", "$env:APPDATA\io.github.sixeffs.reqzap"
@@ -58,7 +59,9 @@ function Prepare {
   $done = Start-Process -Wait -PassThru $Installer "/S"
   Want ($done.ExitCode -eq 0 -and (Test-Path "$app\uninstall.exe")) "The app didn't install."
   New-Item -ItemType Directory -Force "$library\Demo" | Out-Null
+  Set-Content "$library\Demo\opencollection.yml" "opencollection: 1.0.0"
   Set-Content "$library\Demo\request.yml" "made-up"
+  $data | Where-Object { Test-Path "$_\library-folder.txt" } | ForEach-Object { Remove-Item "$_\library-folder.txt" }
   Set-Content $neighbor "made-up"
   [Win]::MakeCredential($credential)
   Want (Has-Credential) "The demo credential wasn't made."
@@ -123,9 +126,34 @@ Test "uninstall by hand, answer Yes" {
   $seen = Uninstall @() 6
   Want $seen.Asked "It didn't ask about the saved requests."
   Want (-not (Test-Path $library)) "The folder is still there."
-  $bin = (New-Object -ComObject Shell.Application).Namespace(10).Items() | Where-Object { $_.Name -eq "Reqzap" }
-  Want $bin "The folder isn't in the Recycle Bin."
-  "folder is in the Recycle Bin, other files untouched"
+  $bin = (New-Object -ComObject Shell.Application).Namespace(10).Items() | Where-Object { $_.Name -eq "Demo" }
+  Want $bin "The collection isn't in the Recycle Bin."
+  "collection is in the Recycle Bin, other files untouched"
+}
+function Choose-Folder {
+  New-Item -ItemType Directory -Force "$chosen\Work\.git", "$chosen\Photos", $data[1] | Out-Null
+  Set-Content "$chosen\Work\opencollection.yml" "opencollection: 1.0.0"
+  Set-Content "$chosen\Work\.git\HEAD" "made-up"
+  Set-Content "$chosen\Photos\one.jpg" "made-up"
+  # The same form as the app's own, which the app check compares byte by byte.
+  [IO.File]::WriteAllText("$($data[1])\library-folder.txt", $chosen, [Text.Encoding]::Unicode)
+}
+Test "uninstall by hand with a chosen folder, answer No" {
+  Choose-Folder
+  $seen = Uninstall @() 7
+  Want ($seen.Asked -and $seen.Asked.Text.Contains($chosen)) "It didn't ask about the chosen folder: $($seen.Asked.Text)"
+  Want (Test-Path "$chosen\Work\.git\HEAD") "The saved requests are gone."
+  & $kept
+  "asked about the chosen folder, everything kept"
+}
+Test "uninstall by hand with a chosen folder, answer Yes" {
+  Choose-Folder
+  $seen = Uninstall @() 6
+  Want ($seen.Asked -and $seen.Asked.Text.Contains($chosen)) "It didn't ask about the chosen folder: $($seen.Asked.Text)"
+  Want (-not (Test-Path "$chosen\Work")) "The collection is still there."
+  Want (Test-Path "$chosen\Photos\one.jpg") "Another file in the chosen folder is gone."
+  & $kept
+  "only the collection went, other files and Documents untouched"
 }
 foreach ($closeFirst in $true, $false) {
   Test "uninstall right after use, app $(if ($closeFirst) { 'just closed' } else { 'still open' })" {

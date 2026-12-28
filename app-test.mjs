@@ -1,6 +1,6 @@
 // Uses the installed app through its own window, against public test services. Only made-up data is sent.
-import { mkdirSync, writeFileSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, renameSync, writeFileSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { spawn } from "node:child_process";
 
 const APP = process.env.APP;
@@ -182,6 +182,22 @@ await test("modules: list and install all seven", async () => {
   return names.join(", ");
 });
 
+await test("look: only the sheet scrolls, never the whole window", async () => {
+  const measure = () => js(`const d = document.scrollingElement; d.scrollTop = 9999; const moved = d.scrollTop; d.scrollTop = 0; return [d.scrollHeight - d.clientHeight, d.scrollWidth - d.clientWidth, moved]`);
+  const bad = [];
+  const look = async (name) => { const m = await measure(); if (m.some((n) => n > 0)) bad.push(`${name}: ${m.join("/")} px too tall/wide/moved`); };
+  await look("Modules");
+  for (const name of ["HTTP", ...Object.values(NAMES).filter(Boolean)]) { await go(name); await sleep(200); await look(name); }
+  await click(btn("Settings"));
+  await look("Settings");
+  await press("\uE00C");
+  await sleep(200);
+  await click('//aside//button[@aria-label="Import requests"]').catch(() => {});
+  await look("Import");
+  await press("\uE00C");
+  want(!bad.length, bad.join("; "));
+});
+
 await test("http: GET with query and header", async () => {
   await go("HTTP");
   await type(field("Header 1 name"), "X-Demo");
@@ -314,7 +330,19 @@ await test("library: a secret header is left out with a notice", async () => {
   await el('//section[@class="important"]');
   want((await visible(".important")).includes("The value of Authorization was not saved"), await visible(".important"));
   await shot("secret-notice");
-  await click(btn("Got it"));
+  await click(btn("Add a variable"));
+  await el(`${DIALOG}//*[contains(.,"filled in below")]`);
+  const row = await js(`return [...document.querySelectorAll('dialog[open] .row')].map(r => [...r.querySelectorAll('input')].map(i => i.type === 'checkbox' ? i.checked : i.value)).find(r => r[1] === "not-a-real-token")`);
+  want(row && row[0] === "token" && row[2] === true, `The variable isn't filled in: ${JSON.stringify(row)}`);
+  await shot("offered-variable");
+  await click(`${DIALOG}${btn("Save")}`);
+  await sleep(800);
+  want(!(await has('//section[@class="important"]')), "The notice is still there");
+  const header = await js("return arguments[0].value", { [ID]: await el(field("Header 1 value")) });
+  want(header === "Bearer {{token}}", `The header is ${header}`);
+  want(files(LIB).some((f) => readFileSync(f, "utf8").includes("Bearer {{token}}")), "The header with the variable isn't saved");
+  const answer = await send();
+  want(answer.body.includes("Bearer not-a-real-token"), short(answer.body));
   want(!files(LIB).some((f) => readFileSync(f, "utf8").includes("not-a-real-token")), "THE TOKEN IS ON DISK");
 });
 await test("look: settings, light, dark, system and side bar", async () => {
@@ -607,6 +635,57 @@ await test("modules: remove one", async () => {
   await el('//li[.//h3[.="GraphQL"]]//button[normalize-space(.)="Install"]', 20000);
   want(!(await visible("nav.rail")).includes("GraphQL"), "GraphQL is still in the side bar");
   await shot("modules-removed");
+});
+
+await test("folder: move, leave, and come back", async () => {
+  const [work, other] = ["Chosen folder & 日本", "Second folder"].map((n) => join(dirname(LIB), n));
+  const has1 = (dir) => existsSync(join(dir, "Live test", "opencollection.yml"));
+  const NOTICE = '//*[contains(@class,"toast") or contains(@class,"important")]';
+  const change = async (to, how) => {
+    await click(btn("Settings"));
+    await click(`${DIALOG}${btn("Change folder")}`);
+    if (to) await type('//input[@id="folder"]', to);
+    else await click(`${DIALOG}${btn("Use the standard folder")}`);
+    if (how) await click(`${DIALOG}//label[contains(.,"${how}")]//input`);
+    await sleep(300);
+    if (how === "Move") await shot("change-folder");
+    await click(`${DIALOG}${btn("Use this folder")}`);
+    await sleep(1500);
+  };
+  want(has1(LIB), "There is no collection to move");
+  writeFileSync(join(LIB, "mine.txt"), "made-up");
+  await go("HTTP");
+  await change("not a full path");
+  want((await visible("dialog[open] .warning")).includes("full path"), "A wrong path is accepted");
+  await press("\uE00C");
+  await change(work, "Move");
+  want(!(await has("//dialog[@open]")), await visible("dialog[open]"));
+  want(has1(work) && !has1(LIB) && existsSync(join(LIB, "mine.txt")), "The files aren't where they should be");
+  want((await visible("aside.library")).includes("Chosen folder"), await visible("aside.library"));
+  const app = (process.env.APP_FOLDERS ?? "").split(";").filter((f) => f && existsSync(f)).flatMap(files);
+  const note = app.filter((f) => f.endsWith("library-folder.txt"));
+  want(note.length === 1 && readFileSync(note[0]).equals(Buffer.from(`\ufeff${work}`, "utf16le")), `The folder isn't written down as the uninstaller expects: ${note}`);
+  await close();
+  await sleep(1500);
+  renameSync(work, `${work} away`);
+  await open();
+  await el(`${NOTICE}${btn("Change folder")}`, 20000);
+  want((await visible(".toast, .important")).includes("can't be found"), "It doesn't say that the folder is missing");
+  await shot("folder-missing");
+  await close();
+  await sleep(1500);
+  renameSync(`${work} away`, work);
+  await open();
+  await sleep(1000);
+  await openSaved("Echo with variables");
+  await change(other, "Leave");
+  want(has1(work) && !has1(other), "Collections moved although they should stay");
+  want(!(await visible("aside.library")).includes("Live test"), "The old folder is still shown");
+  await change(work);
+  await openSaved("Echo with variables");
+  await change("", "Move");
+  want(has1(LIB) && !has1(work), "They didn't move back to the standard folder");
+  want(!existsSync(note[0]), "The chosen folder is still written down");
 });
 
 await close().catch(() => {});
