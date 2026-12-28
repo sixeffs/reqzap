@@ -132,6 +132,42 @@ jobs:
 
   # GitHub gives up on a job that gets no free Mac within 15 minutes. So each round asks for three kinds of Mac,
   # and the next round starts only if none of the earlier ones got one.
+  # Installs the finished file on each Linux distribution, in a container, and starts the app there.
+  linux:
+    needs: wait
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:12", "debian:13", "ubuntu:22.04", "ubuntu:24.04", "fedora:latest", "opensuse/leap:16.0", "opensuse/tumbleweed", "archlinux:latest"]
+        extra: [false]
+        # Not promised anywhere. These only show whether it works.
+        include:
+          - { image: "rockylinux/rockylinux:9", extra: true }
+          - { image: "rockylinux/rockylinux:10", extra: true }
+          - { image: "ghcr.io/void-linux/void-glibc-full:latest", extra: true }
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: ${{ matrix.extra }}
+    env:
+      BUILD: ${{ needs.wait.outputs.build }}
+      IMAGE: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: gh run download "$BUILD" -R "$GITHUB_REPOSITORY" -n build-Linux -D build
+      - run: |
+          mkdir files out
+          find build \( -name '*.deb' -o -name '*.rpm' -o -name '*.tar.gz' \) -exec cp {} files/ \;
+          ls -l files
+          echo "name=$(echo "$IMAGE" | tr -c 'a-z0-9.\n' -)" >> "$GITHUB_ENV"
+          shell=bash; case "$IMAGE" in *void*) shell="sh -c 'xbps-install -Syu xbps; xbps-install -Sy bash; exec bash \"\$@\"' sh" ;; esac
+          eval "docker run --rm -v '$PWD/files:/f:ro' -v '$PWD:/t:ro' -v '$PWD/out:/o' '$IMAGE' $shell /t/start-on-linux.sh /f /o"
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tried-${{ env.name }}
+          path: out
+          retention-days: 7
+
   mac-1:
     needs: wait
     strategy:
