@@ -9,7 +9,9 @@ license.workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
 reqzap-core = { path = "../crates/core" }
 tokio = { version = "1", features = ["sync"] }

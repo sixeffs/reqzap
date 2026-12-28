@@ -9,18 +9,21 @@
     "beforeBuildCommand": "npm run build"
   },
   "app": {
-    "windows": [{ "title": "Reqzap", "width": 1240, "height": 800, "minWidth": 720, "minHeight": 520 }],
+    "windows": [{ "title": "Reqzap", "width": 1240, "height": 800, "minWidth": 720, "minHeight": 520, "generalAutofillEnabled": false }],
     "security": {
       "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
     }
   },
   "bundle": {
     "active": true,
-    "targets": ["deb", "nsis", "dmg"],
+    "targets": ["deb", "rpm", "nsis", "dmg"],
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
     "license": "Apache-2.0",
     "licenseFile": "../LICENSE",
     "copyright": "The Reqzap contributors",
-    "resources": { "../THIRD-PARTY.txt": "THIRD-PARTY.txt" }
+    "resources": { "../THIRD-PARTY.txt": "THIRD-PARTY.txt" },
+    "linux": { "deb": { "depends": ["ca-certificates"] }, "rpm": { "depends": ["ca-certificates"] } },
+    "macOS": { "signingIdentity": "-" },
+    "windows": { "nsis": { "installerHooks": "windows/hooks.nsh" } }
   }
 }

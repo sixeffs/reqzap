@@ -1,3 +1,5 @@
+![Reqzap: the API client that stays on your computer. Free and open source.](.github/banner.png)
+
 # Reqzap
 
 A small, offline API client. HTTP is built in, and every other request type is a module you choose.
@@ -6,14 +8,33 @@ This is an early prototype: it proves the risky parts and is not ready for daily
 ## What works
 
 - Send HTTP requests and read the answer, headers and timing.
-- Save requests as text files in `Documents/Reqzap`, one per request, ready for Git. Set
-  `REQZAP_LIBRARY` to use another folder.
+- Save requests as text files in `Documents/Reqzap`, one per request, ready for Git. You can choose
+  another folder in Settings, or set `REQZAP_LIBRARY` to change the standard one.
 - Use `{{variables}}` in addresses, headers and bodies.
-- Install, update and remove modules from a reviewed list, a GitHub repository or a file.
+- Find a request or an action with Ctrl K, send with Ctrl Enter and save with Ctrl S (⌘ on a Mac).
+- Follow the system's light or dark colors, or choose one.
+- Install, update and remove modules from a GitHub repository or a file.
 
 Passwords and tokens are never written to those files. Reqzap leaves out the value of headers
 such as `Authorization` unless it is a variable, and keeps secret variables in memory until you
-close the app. It can't recognize a secret typed into an address or a body.
+close the app. In Settings, people can choose to save secret variables in an encrypted file outside
+the collections instead, with its key in the system's password store. Reqzap can't recognize a secret
+typed into an address or a body.
+
+## Install
+
+Download the file for your system from the [releases](https://github.com/sixeffs/reqzap/releases).
+
+| System | File | How |
+| --- | --- | --- |
+| Windows | `.exe` | Open it |
+| macOS, Apple silicon | `.dmg` | Open it and drag Reqzap to Applications |
+| Debian 12, Ubuntu 22.04, Mint 21 or newer | `.deb` | `sudo apt install ./Reqzap*.deb` |
+| Fedora | `.rpm` | `sudo dnf install ./Reqzap*.rpm` |
+| openSUSE | `.rpm` | `sudo zypper install --allow-unsigned-rpm ./Reqzap*.rpm` |
+| Arch, Manjaro and other Linux systems | `.tar.gz` | Unpack it and run `./install.sh`. It needs no administrator rights and tells you if WebKitGTK is missing. `./install.sh remove` removes it |
+
+On Linux you need a 64-bit Intel or AMD system with glibc 2.35 or newer and WebKitGTK 4.1.
 
 ## Modules
 
@@ -65,16 +86,24 @@ A module adds a request type or an importer. Importers get no network access at 
    WebAssembly component from `wit/module.wit` works.
 2. Pack `module.json` and `module.wasm` into a zip named `module.reqzap`.
 3. Attach it to a release in a public GitHub repository. People can then enter
-   `owner/repository` in the app.
+   `owner/repository` on the Modules screen.
+
+To offer several modules from one repository, attach all their files to one release, together with
+an `index.json` that lists them. `cargo run -p reqzap-core --bin reqzap-pack -- OUT_DIR MODULE_DIR...`
+packs modules and writes that list. The app always looks at the newest release.
 
 A module can't read files, see environment variables or open its own connections. A request type can only ask
 the app to contact the server whose address the person typed.
 
-## Publish the module list
+## Where the app looks for modules
 
-`npm run modules` writes a list that links to this version's release.
-`npm run modules -- DOWNLOAD_ADDRESS REPOSITORY` writes one for another place. Upload the files
-to that address, then build the app with `REQZAP_REGISTRY` set to the address of `index.json`.
+The Modules screen starts with the newest release of `sixeffs/reqzap`, and people can enter another
+repository there. Downloads need no sign-in, so a repository has to be public. To start with another
+place, set `REQZAP_REGISTRY` when you build or start the app. It takes `owner/repository`, or the
+address of an `index.json` kept anywhere else. Only modules from this starting place are marked official.
+
+To try modules you built yourself, serve the `registry` folder and start the app with
+`REQZAP_REGISTRY=http://127.0.0.1:8787/index.json`.
 
 ## Release a version
 

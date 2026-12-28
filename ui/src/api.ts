@@ -60,7 +60,15 @@ export type Saved = {
   fields: Record<string, string>;
 };
 export type SavedEntry = { path: string; folder: string; name: string; kind: string; method: string };
-export type Collection = { id: string; name: string; requests: SavedEntry[] };
+export type Collection = { id: string; name: string; requests: SavedEntry[]; empty: boolean };
+export type Library = {
+  folder: string;
+  /** Where requests go until another folder is chosen. */
+  standard: string;
+  /** The chosen folder isn't there now. */
+  missing: boolean;
+  collections: Collection[];
+};
 export type Variable = { name: string; value: string; secret?: boolean };
 export type ImportedRequest = {
   name: string;
@@ -71,6 +79,18 @@ export type ImportedRequest = {
   body: string;
 };
 export type Imported = { name: string; requests: ImportedRequest[]; variables: Field[]; notes: string[] };
+/** Set when secrets should have been saved or filled in, but the system's password store didn't allow it. */
+type SecretsProblem = string | null;
+export type ImportDone = {
+  collection: string;
+  withheld: string[];
+  added: number;
+  kept: number;
+  /** Where the requests are that the import wrote over. */
+  replaced: string[];
+  numbered: number;
+  secretsProblem: SecretsProblem;
+};
 type Stored = { path: string; withheld: string[] };
 
 export const permissionText: Record<Permission, string> = {
@@ -80,11 +100,10 @@ export const permissionText: Record<Permission, string> = {
 export const api = {
   sendHttp: (request: { method: string; url: string; headers: Field[]; body: string | null }, variables: Field[]) =>
     invoke<Answer>("send_http", { request, variables }),
-  defaultRegistry: () => invoke<string | null>("default_registry"),
-  listRegistry: (address: string) => invoke<{ modules: Listing[] }>("list_registry", { address }),
+  defaultSource: () => invoke<string>("default_source"),
+  listModules: (source: string) => invoke<Listing[]>("list_modules", { source }),
   installed: () => invoke<Installed[]>("list_installed"),
   proposeListed: (listing: Listing) => invoke<Proposal>("propose_listed", { listing }),
-  proposeGithub: (link: string) => invoke<Proposal>("propose_github", { link }),
   proposeFile: async (file: File) =>
     invoke<Proposal>("propose_file", { name: file.name, bytes: [...new Uint8Array(await file.arrayBuffer())] }),
   confirm: (sha256: string) => invoke<Installed>("confirm_install", { sha256 }),
@@ -100,16 +119,35 @@ export const api = {
   },
   say: (runId: string, text: string) => invoke<void>("send_message", { runId, text }),
   convert: (module: string, source: string) => invoke<Imported>("convert", { module, source }),
-  library: () => invoke<{ folder: string; collections: Collection[] }>("list_library"),
+  library: () => invoke<Library>("list_library"),
+  /** Shows the system's window for choosing one. Nothing when it was cancelled. */
+  pickFolder: () => invoke<string | null>("pick_folder"),
+  /** `bring` moves the collections there. */
+  changeFolder: (folder: string, bring: boolean) =>
+    invoke<{ left: boolean; secretsProblem: SecretsProblem }>("change_folder", { folder, bring }),
   createCollection: (name: string) => invoke<string>("create_collection", { name }),
-  importCollection: (name: string, requests: ImportedRequest[], variables: Variable[]) =>
-    invoke<{ collection: string; withheld: string[] }>("import_collection", { name, requests, variables }),
+  /** Only works on an empty one. Tells whether files from elsewhere were left in its folder. */
+  deleteCollection: (collection: string) => invoke<boolean>("delete_collection", { collection }),
+  /** The names of imported requests that a collection already has. */
+  alreadySaved: (collection: string, requests: ImportedRequest[]) =>
+    invoke<string[]>("already_saved", { collection, requests }),
+  /** Saves into a new collection called `name`, or into an existing one. */
+  importCollection: (
+    target: { name: string; into?: string; replace: boolean },
+    requests: ImportedRequest[],
+    variables: Variable[],
+  ) => invoke<ImportDone>("import_collection", { ...target, requests, variables }),
   readRequest: (path: string) => invoke<Saved>("read_request", { path }),
-  saveNew: (collection: string, request: Saved) => invoke<Stored>("save_new_request", { collection, request }),
+  saveNew: (collection: string, request: Saved, replace: boolean) =>
+    invoke<Stored>("save_new_request", { collection, request, replace }),
   update: (path: string, request: Saved) => invoke<Stored>("update_request", { path, request }),
   deleteRequest: (path: string) => invoke<void>("delete_request", { path }),
-  readVariables: (collection: string) => invoke<Variable[]>("read_variables", { collection }),
+  readVariables: (collection: string) =>
+    invoke<{ variables: Variable[]; secretsProblem: SecretsProblem }>("read_variables", { collection }),
   saveVariables: (collection: string, variables: Variable[]) =>
-    invoke<void>("save_variables", { collection, variables }),
+    invoke<SecretsProblem>("save_variables", { collection, variables }),
+  secretsSaved: () => invoke<boolean>("secrets_saved"),
+  /** `known` holds the variables the window has, by collection. */
+  saveSecrets: (on: boolean, known: Record<string, Variable[]>) => invoke<void>("save_secrets", { on, known }),
   stop: (runId: string) => invoke<void>("stop_run", { runId }),
 };

@@ -159,3 +159,24 @@ fn into_text(bytes: Vec<u8>, truncated: bool) -> (String, &'static str) {
         Err(e) => (base64::engine::general_purpose::STANDARD.encode(e.as_bytes()), "base64"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The window recognizes these parts of an error (ui/src/problems.ts) to explain it in plain words.
+    #[tokio::test]
+    async fn errors_keep_the_words_the_window_looks_for() {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let get = async |url: &str| {
+            let request = Request { method: "GET".into(), url: url.into(), headers: vec![], body: None };
+            send(&client, request).await.unwrap_err().to_string()
+        };
+        let lookup = get("https://no-such-host.invalid/").await;
+        assert!(lookup.contains("for url (https://no-such-host.invalid/)") && lookup.contains("dns error"), "{lookup}");
+
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let refused = get(&format!("http://{free}/")).await;
+        assert!(["os error 111", "os error 61", "os error 10061"].iter().any(|e| refused.contains(e)), "{refused}");
+    }
+}

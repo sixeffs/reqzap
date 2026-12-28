@@ -43,8 +43,13 @@ const UPSTREAM = [
   [/^libappindicator/, "libappindicator"],
   [/^selectors$/, "mpl-2.0"],
   [/^alloc-stdlib$/, "alloc-no-stdlib"],
+  [/^tauri-plugin$/, "tauri"],
 ];
-const upstream = (file) => readFileSync(`licenses/upstream/${file}.txt`, "utf8").trim();
+const upstream = (file) => {
+  const text = readFileSync(`licenses/upstream/${file}.txt`, "utf8").trim();
+  if (!text) throw new Error(`licenses/upstream/${file}.txt is empty.`);
+  return text;
+};
 
 /** Returns the licenses to rely on, or null when the expression isn't approved. */
 function choose(expression) {

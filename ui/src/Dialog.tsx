@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { Tile } from "./Tile";
 
@@ -17,9 +18,15 @@ export function Dialog({ title, mark, onClose, children }: Props) {
         onClose();
       }}
     >
-      {mark && <Tile id={mark} />}
-      <h2 id={id}>{title}</h2>
+      <header>
+        {mark && <Tile id={mark} />}
+        <h2 id={id}>{title}</h2>
+      </header>
       {children}
+      {/* Last, so that a window with fields starts with the first of them focused. */}
+      <button type="button" className="icon close" aria-label="Close" onClick={onClose}>
+        <X />
+      </button>
     </dialog>
   );
 }

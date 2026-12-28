@@ -57,12 +57,16 @@ jobs:
         working-directory: modules
       - run: cargo test -p reqzap-core
       - run: npm run bundle
+      - if: runner.os == 'Linux'
+        run: bash scripts/linux-archive.sh
       - uses: actions/upload-artifact@v7
         with:
           name: build-${{ runner.os }}
           retention-days: 7
           path: |
             target/release/bundle/*/*.deb
+            target/release/bundle/*/*.rpm
+            target/release/bundle/tar/*.tar.gz
             target/release/bundle/*/*.exe
             target/release/bundle/*/*.dmg
             registry/*

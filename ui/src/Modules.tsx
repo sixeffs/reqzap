@@ -1,14 +1,24 @@
 import { useEffect, useState } from "react";
 import { api, permissionText, type Installed, type Listing, type Proposal } from "./api";
 import { Dialog } from "./Dialog";
+import { ProblemCard } from "./Problem";
 import { Tile } from "./Tile";
 
-type Props = { installed: Installed[]; onChange: () => Promise<void> };
+/** Where the person's own choice of repository is remembered. */
+const SOURCE_KEY = "module-source";
 
-export function ModulesScreen({ installed, onChange }: Props) {
-  const [address, setAddress] = useState("");
+type Props = {
+  installed: Installed[];
+  onChange: () => Promise<void>;
+  /** Runs `go` now, or after asking when a request that isn't saved would be lost. */
+  onRemove: (manifest: Installed["manifest"], go: () => void) => void;
+};
+
+export function ModulesScreen({ installed, onChange, onRemove }: Props) {
+  const [standard, setStandard] = useState("");
+  const [source, setSource] = useState("");
   const [listed, setListed] = useState<Listing[]>([]);
-  const [link, setLink] = useState("");
+  const [listError, setListError] = useState("");
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -25,13 +35,33 @@ export function ModulesScreen({ installed, onChange }: Props) {
     }
   }
 
-  const loadList = (from: string) => attempt("list", async () => setListed((await api.listRegistry(from)).modules));
+  async function loadList(from: string) {
+    setSource(from);
+    setListed([]);
+    setListError("");
+    setBusy("list");
+    try {
+      setListed(await api.listModules(from));
+      return true;
+    } catch (e) {
+      setListError(String(e));
+      return false;
+    } finally {
+      setBusy("");
+    }
+  }
+
+  /** Loads a source the person picked, and keeps using it once it has worked. */
+  async function choose(from: string) {
+    // The default isn't stored, so a later version of the app can change it.
+    if (from === standard) localStorage.removeItem(SOURCE_KEY);
+    if ((await loadList(from)) && from !== standard) localStorage.setItem(SOURCE_KEY, from);
+  }
 
   useEffect(() => {
-    void api.defaultRegistry().then((found) => {
-      if (!found) return;
-      setAddress(found);
-      void loadList(found);
+    void api.defaultSource().then((found) => {
+      setStandard(found);
+      void loadList(localStorage.getItem(SOURCE_KEY) ?? found);
     });
   }, []);
 
@@ -42,9 +72,7 @@ export function ModulesScreen({ installed, onChange }: Props) {
       <h1>Modules</h1>
       <p className="lead">Add only what you use. Each module runs in a sandbox and can do only what you approve.</p>
       {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
+        <ProblemCard error={error} />
       )}
 
       {installed.length > 0 && (
@@ -58,16 +86,18 @@ export function ModulesScreen({ installed, onChange }: Props) {
                   <h3>{manifest.name}</h3>
                   <p>{manifest.description}</p>
                   <small>
-                    {manifest.version}, {reviewed ? "from the reviewed list" : "not reviewed"}
+                    {manifest.version}, {reviewed ? "official" : "not reviewed"}
                   </small>
                 </div>
                 <button
                   disabled={!!busy}
                   onClick={() =>
-                    attempt(manifest.id, async () => {
-                      await api.remove(manifest.id);
-                      await onChange();
-                    })
+                    onRemove(manifest, () =>
+                      void attempt(manifest.id, async () => {
+                        await api.remove(manifest.id);
+                        await onChange();
+                      }),
+                    )
                   }
                 >
                   Remove
@@ -78,21 +108,33 @@ export function ModulesScreen({ installed, onChange }: Props) {
         </>
       )}
 
-      <h2>Reviewed list</h2>
-      {listed.length === 0 && (
-        <form
-          className="line"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void loadList(address);
-          }}
-        >
-          <label>
-            Address of a module list
-            <input id="list-address" value={address} onChange={(e) => setAddress(e.target.value)} spellCheck={false} />
-          </label>
-          <button disabled={!address || !!busy}>{busy === "list" ? "Loading…" : "Load list"}</button>
-        </form>
+      <h2>Download modules</h2>
+      <form
+        className="line"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void choose(source.trim());
+        }}
+      >
+        <label>
+          GitHub repository
+          <input
+            id="module-source"
+            value={source}
+            onChange={(e) => setSource(e.target.value)}
+            placeholder="owner/repository"
+            spellCheck={false}
+          />
+        </label>
+        <button disabled={!source.trim() || !!busy}>{busy === "list" ? "Loading…" : "Show modules"}</button>
+        {source !== standard && (
+          <button type="button" disabled={!!busy} onClick={() => void choose(standard)}>
+            Use default
+          </button>
+        )}
+      </form>
+      {listError && (
+        <ProblemCard error={listError} />
       )}
       <ul className="shelf">
         {listed.map((module) => {
@@ -125,27 +167,10 @@ export function ModulesScreen({ installed, onChange }: Props) {
         })}
       </ul>
 
-      <h2>From somewhere else</h2>
-      <form
-        className="line"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void attempt("github", async () => setProposal(await api.proposeGithub(link)));
-        }}
-      >
-        <label>
-          GitHub repository
-          <input
-            id="github-link"
-            value={link}
-            onChange={(e) => setLink(e.target.value)}
-            placeholder="owner/repository"
-            spellCheck={false}
-          />
-        </label>
-        <button disabled={!link || !!busy}>{busy === "github" ? "Fetching…" : "Fetch"}</button>
+      <h2>From a file</h2>
+      <div className="line">
         <label className="file">
-          Open a file
+          Install from file
           <input
             id="module-file"
             type="file"
@@ -157,7 +182,7 @@ export function ModulesScreen({ installed, onChange }: Props) {
             }}
           />
         </label>
-      </form>
+      </div>
       <p className="legal">
         GraphQL, gRPC, Postman, cURL and other names may be trademarks of their owners. They are used only to say what a
         module works with. Reqzap is not affiliated with or endorsed by them.

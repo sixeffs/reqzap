@@ -9,7 +9,7 @@ use common::*;
 use futures_util::{SinkExt, StreamExt};
 use reqzap_core::host::{Entry, Host, Run};
 use reqzap_core::http::{self, Request};
-use reqzap_core::modules::{checksum, github_download, Listing, Modules, Permission};
+use reqzap_core::modules::{checksum, Listing, Modules, Permission, Source};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
@@ -166,24 +166,24 @@ async fn installs_from_a_list_only_when_the_checksum_matches() {
         download,
         sha256: "0".repeat(64),
     };
-    let refused = modules.propose_listed(&host, &listing).await.unwrap_err().to_string();
+    let refused = modules.propose_listed(&host, &listing, true).await.unwrap_err().to_string();
     assert!(refused.contains("checksum"), "{refused}");
 
     listing.sha256 = checksum(&file);
-    let proposal = modules.propose_listed(&host, &listing).await.unwrap();
+    let proposal = modules.propose_listed(&host, &listing, true).await.unwrap();
     assert_eq!(proposal.new_permissions, [Permission::EnteredAddress]);
     assert!(proposal.reviewed && modules.installed().unwrap().is_empty(), "nothing installs before approval");
 
     modules.confirm(&proposal.sha256).unwrap();
     assert_eq!(modules.installed().unwrap()[0].manifest.id, "graphql");
-    let again = modules.propose_listed(&host, &listing).await.unwrap();
+    let again = modules.propose_listed(&host, &listing, true).await.unwrap();
     assert_eq!((again.replaces.as_deref(), again.new_permissions.len()), (Some("0.1.0"), 0));
 
     modules.remove("graphql").unwrap();
     assert!(modules.installed().unwrap().is_empty());
 
     listing.version = "9.9.9".into();
-    assert!(modules.propose_listed(&host, &listing).await.is_err(), "version must match the list");
+    assert!(modules.propose_listed(&host, &listing, true).await.is_err(), "version must match the list");
 }
 
 #[test]
@@ -197,13 +197,72 @@ fn refuses_damaged_or_sneaky_packages() {
     assert!(propose(&package("../outside", &wasm("graphql"))).is_err());
 }
 
-#[test]
-fn understands_github_links() {
-    let expected = "https://github.com/acme/soap/releases/latest/download/module.reqzap";
-    for link in ["acme/soap", "https://github.com/acme/soap", " github.com/acme/soap.git ", "https://github.com/acme/soap/tree/main"] {
-        assert_eq!(github_download(link).unwrap(), expected);
+/// A repository's release, served from this computer.
+fn release(address: &str) -> Source {
+    let files = url::Url::parse(address).unwrap();
+    Source {
+        name: "acme/tools".into(),
+        list: files.join("index.json").unwrap(),
+        single: Some(files.join("module.reqzap").unwrap()),
     }
-    for link in ["acme", "https://example.com/acme/soap", "acme/so ap", "../soap"] {
-        assert!(github_download(link).is_err(), "{link}");
+}
+
+#[tokio::test]
+async fn lists_and_installs_every_module_in_one_release() {
+    let folder = tempfile::tempdir().unwrap();
+    let host = Host::new().unwrap();
+    let modules = Modules::open(folder.path()).unwrap();
+    let (graphql, soap) = (common::package("graphql"), common::package("soap"));
+    let entry = |id: &str, file: &[u8]| {
+        serde_json::json!({
+            "id": id, "name": id, "version": "0.1.0", "publisher": "Acme", "description": "",
+            // A list can't pass itself off as another repository.
+            "repository": "sixeffs/reqzap",
+            "download": format!("{id}-0.1.0.reqzap"), "sha256": checksum(file),
+        })
+    };
+    let index = serde_json::json!({ "modules": [entry("graphql", &graphql), entry("soap", &soap)] });
+    let files = vec![
+        ("index.json", index.to_string().into_bytes()),
+        ("graphql-0.1.0.reqzap", graphql),
+        ("soap-0.1.0.reqzap", soap),
+    ];
+    let listed = modules.list(&release(&serve_files(files).await)).await.unwrap();
+    assert_eq!(listed.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["graphql", "soap"]);
+    for listing in &listed {
+        assert_eq!(listing.repository, "acme/tools");
+        let proposal = modules.propose_listed(&host, listing, false).await.unwrap();
+        assert!(!proposal.reviewed && proposal.source == "acme/tools");
+        modules.confirm(&proposal.sha256).unwrap();
+    }
+    assert_eq!(modules.installed().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn lists_a_repository_with_a_single_module() {
+    let folder = tempfile::tempdir().unwrap();
+    let host = Host::new().unwrap();
+    let modules = Modules::open(folder.path()).unwrap();
+    let listed = modules.list(&release(&serve_files(vec![("module.reqzap", common::package("soap"))]).await)).await.unwrap();
+    assert_eq!((listed.len(), listed[0].id.as_str()), (1, "soap"));
+    modules.propose_listed(&host, &listed[0], false).await.unwrap();
+
+    let empty = modules.list(&release(&serve_files(vec![]).await)).await.unwrap_err().to_string();
+    assert!(empty.contains("No modules found in acme/tools"), "{empty}");
+}
+
+#[test]
+fn understands_module_sources() {
+    let files = "https://github.com/acme/soap/releases/latest/download";
+    for link in ["acme/soap", "https://github.com/acme/soap/", " github.com/acme/soap.git ", "https://github.com/acme/soap/tree/main"] {
+        let source = Source::parse(link).unwrap();
+        assert_eq!(source.name, "acme/soap");
+        assert_eq!(source.list.as_str(), format!("{files}/index.json"));
+        assert_eq!(source.single.unwrap().as_str(), format!("{files}/module.reqzap"));
+    }
+    let elsewhere = Source::parse("https://example.com/modules/index.json").unwrap();
+    assert_eq!((elsewhere.list.as_str(), elsewhere.single), ("https://example.com/modules/index.json", None));
+    for link in ["", "acme", "acme/so ap", "../soap", "https://github.com/acme"] {
+        assert!(Source::parse(link).is_err(), "{link}");
     }
 }

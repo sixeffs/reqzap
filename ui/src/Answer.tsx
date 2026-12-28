@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { Check, Copy } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import type { Answer } from "./api";
 import { Editor } from "./Editor";
 
@@ -20,7 +21,7 @@ function tidy(body: string): { text: string; json: boolean } {
 }
 
 export function AnswerPanel({ answer }: { answer: Answer }) {
-  const [tab, setTab] = useState<"body" | "headers">("body");
+  const [tab, setTab] = useState<"body" | "headers" | "timing">("body");
   const body = useMemo(() => tidy(answer.body), [answer.body]);
   const mood = answer.status >= 400 ? "bad" : answer.status >= 300 ? "moved" : "good";
   const wait = answer.waitMs ?? 0;
@@ -28,9 +29,10 @@ export function AnswerPanel({ answer }: { answer: Answer }) {
 
   return (
     <section className="answer" aria-label="Answer">
-      <header className={`verdict ${mood}`}>
-        <strong>{answer.status}</strong>
-        <span className="reason">{answer.statusText}</span>
+      <header className="verdict">
+        <strong className={mood}>
+          {answer.status} <span>{answer.statusText}</span>
+        </strong>
         {answer.size !== undefined && (
           <dl>
             <div>
@@ -44,15 +46,6 @@ export function AnswerPanel({ answer }: { answer: Answer }) {
           </dl>
         )}
       </header>
-      {total > 0 && (
-        <div className="timing">
-          <span style={{ flexGrow: wait }} />
-          <span style={{ flexGrow: total - wait }} />
-          <p>
-            Waited {time(wait)}, downloaded in {time(total - wait)}
-          </p>
-        </div>
-      )}
       <nav className="tabs">
         <button aria-pressed={tab === "body"} onClick={() => setTab("body")}>
           Body
@@ -60,8 +53,14 @@ export function AnswerPanel({ answer }: { answer: Answer }) {
         <button aria-pressed={tab === "headers"} onClick={() => setTab("headers")}>
           Headers <small>{answer.headers.length}</small>
         </button>
+        {total > 0 && (
+          <button aria-pressed={tab === "timing"} onClick={() => setTab("timing")}>
+            Timing
+          </button>
+        )}
+        {tab === "body" && answer.body !== "" && answer.encoding !== "base64" && <CopyButton text={body.text} />}
       </nav>
-      {answer.truncated && <p className="notice">Only the first 20 MB is shown.</p>}
+      {tab === "body" && answer.truncated && <p className="notice">Only the first 20 MB is shown.</p>}
       {tab === "headers" ? (
         <table className="pairs">
           <tbody>
@@ -73,6 +72,21 @@ export function AnswerPanel({ answer }: { answer: Answer }) {
             ))}
           </tbody>
         </table>
+      ) : tab === "timing" ? (
+        <dl className="timing">
+          {[
+            { label: "Waiting", ms: wait, before: 0 },
+            { label: "Downloading", ms: total - wait, before: wait },
+          ].map((part) => (
+            <div key={part.label}>
+              <dt>{part.label}</dt>
+              <dd>{time(part.ms)}</dd>
+              <span aria-hidden="true">
+                <i style={{ marginLeft: `${(part.before / total) * 100}%`, width: `${(part.ms / total) * 100}%` }} />
+              </span>
+            </div>
+          ))}
+        </dl>
       ) : answer.encoding === "base64" ? (
         <p className="notice">This answer is binary data, so there is no text to show.</p>
       ) : answer.body === "" ? (
@@ -81,5 +95,28 @@ export function AnswerPanel({ answer }: { answer: Answer }) {
         <Editor label="Answer body" value={body.text} json={body.json} />
       )}
     </section>
+  );
+}
+
+function CopyButton({ text }: { text: string }) {
+  const [state, setState] = useState<"" | "Copied" | "Couldn't copy">("");
+  useEffect(() => {
+    if (!state) return;
+    const timer = setTimeout(() => setState(""), 1500);
+    return () => clearTimeout(timer);
+  }, [state]);
+  return (
+    <button
+      className="copy"
+      onClick={() =>
+        navigator.clipboard.writeText(text).then(
+          () => setState("Copied"),
+          () => setState("Couldn't copy"),
+        )
+      }
+    >
+      {state === "Copied" ? <Check /> : <Copy />}
+      <span aria-live="polite">{state || "Copy"}</span>
+    </button>
   );
 }

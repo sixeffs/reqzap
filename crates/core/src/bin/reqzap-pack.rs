@@ -1,6 +1,6 @@
 //! Packs modules and writes the module list.
 //!
-//! reqzap-pack OUT_DIR DOWNLOAD_BASE REPOSITORY MODULE_DIR...
+//! reqzap-pack OUT_DIR MODULE_DIR...
 //!
 //! Each MODULE_DIR holds module.json; its compiled code is expected at
 //! MODULE_DIR/../target/wasm32-wasip2/release/reqzap_ID.wasm. The licenses of the code
@@ -15,8 +15,8 @@ use zip::write::SimpleFileOptions;
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [out, base, repository, dirs @ ..] = args.as_slice() else {
-        bail!("usage: reqzap-pack OUT_DIR DOWNLOAD_BASE REPOSITORY MODULE_DIR...");
+    let [out, dirs @ ..] = args.as_slice() else {
+        bail!("usage: reqzap-pack OUT_DIR MODULE_DIR...");
     };
     let out = PathBuf::from(out);
     std::fs::create_dir_all(&out)?;
@@ -51,8 +51,8 @@ fn main() -> Result<()> {
             version: manifest.version,
             publisher: manifest.publisher,
             description: manifest.description,
-            repository: repository.clone(),
-            download: format!("{}/{file}", base.trim_end_matches('/')),
+            repository: String::new(),
+            download: file,
             sha256: checksum(&bytes),
         });
     }

@@ -1,4 +1,29 @@
-/** A small mosaic drawn from a module's id, so every module gets its own mark. */
+import {
+  CodeXml,
+  FolderInput,
+  Globe,
+  Plug,
+  Radio,
+  SquareFunction,
+  Terminal,
+  Waypoints,
+  type LucideIcon,
+} from "lucide-react";
+
+/**
+ * Symbols for HTTP and the official modules. These are plain Lucide icons on purpose: the official
+ * GraphQL, gRPC and Postman logos are trademarks, and an open-source license doesn't cover those.
+ */
+const symbols: Record<string, { icon: LucideIcon; back: string; front: string }> = {
+  http: { icon: Globe, back: "var(--ember)", front: "var(--wine)" },
+  events: { icon: Radio, back: "var(--citron)", front: "var(--wine)" },
+  websocket: { icon: Plug, back: "var(--berry)", front: "#fff" },
+  graphql: { icon: Waypoints, back: "var(--blush)", front: "var(--wine)" },
+  grpc: { icon: SquareFunction, back: "var(--citron)", front: "var(--wine)" },
+  soap: { icon: CodeXml, back: "var(--blush)", front: "var(--wine)" },
+  "import-curl": { icon: Terminal, back: "var(--berry)", front: "#fff" },
+  "import-postman": { icon: FolderInput, back: "var(--ember)", front: "var(--wine)" },
+};
 
 const colours = ["var(--ember)", "var(--citron)", "var(--blush)", "var(--berry)"];
 const shapes = [
@@ -16,7 +41,16 @@ function hash(text: string) {
   return h >>> 0;
 }
 
+/** A module's symbol. Modules from elsewhere get a small mosaic drawn from their id. */
 export function Tile({ id }: { id: string }) {
+  if (Object.hasOwn(symbols, id)) {
+    const { icon: Icon, back, front } = symbols[id];
+    return (
+      <span className="tile symbol" style={{ background: back, color: front }} aria-hidden="true">
+        <Icon />
+      </span>
+    );
+  }
   const seed = hash(id);
   return (
     <svg className="tile" viewBox="0 0 21 21" aria-hidden="true">

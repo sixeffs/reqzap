@@ -4,7 +4,7 @@
 //! module's id as their type and its inputs under `module`. Parts of a file that
 //! Reqzap doesn't know are left as they were.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -15,7 +15,8 @@ use serde_yaml_ng::{Mapping, Value};
 use crate::host::ImportedRequest;
 use crate::http::Field;
 
-const ROOT_FILE: &str = "opencollection.yml";
+pub(crate) const ROOT_FILE: &str = "opencollection.yml";
+const FOLDER_FILE: &str = "folder.yml";
 const VARIABLES_FILE: &str = "environments/Default.yml";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -39,6 +40,8 @@ pub struct Collection {
     pub id: String,
     pub name: String,
     pub requests: Vec<Entry>,
+    /// No requests, and no file that might be one Reqzap can't read.
+    pub empty: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -56,6 +59,20 @@ pub struct Stored {
     pub path: String,
     /// Headers whose secret values were left out of the file.
     pub withheld: Vec<String>,
+}
+
+/// What an import did.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ImportDone {
+    pub collection: String,
+    pub withheld: Vec<String>,
+    pub added: usize,
+    /// Requests left as they were, because one with the same name was already saved.
+    pub kept: usize,
+    /// Where the requests are that the import wrote over.
+    pub replaced: Vec<String>,
+    /// Requests that got a number, because the import had their name twice.
+    pub numbered: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -89,7 +106,8 @@ impl Library {
             let mut requests = Vec::new();
             collect(&dir, &id, "", &mut requests)?;
             let name = root["info"]["name"].as_str().unwrap_or(&id).to_string();
-            found.push(Collection { name, id, requests });
+            let empty = requests.is_empty() && !leftover_yaml(&dir, true);
+            found.push(Collection { name, id, requests, empty });
         }
         found.sort_by_key(|c| c.name.to_lowercase());
         Ok(found)
@@ -100,10 +118,17 @@ impl Library {
         from_yaml(&read_yaml(&file)?).ok_or_else(|| anyhow!("{path} isn't a request"))
     }
 
-    /// Creates an empty collection and returns its id.
+    /// Creates an empty collection and returns its id. No two collections share a name.
     pub fn create(&self, name: &str) -> Result<String> {
         if name.trim().is_empty() {
             bail!("Give the collection a name");
+        }
+        for dir in folders(&self.root)? {
+            let Ok(root) = read_yaml(&dir.join(ROOT_FILE)) else { continue };
+            let taken = root["info"]["name"].as_str().map_or_else(|| file_name(&dir), String::from);
+            if same_name(&taken) == same_name(name) {
+                bail!("You already have a collection called {taken}");
+            }
         }
         fs::create_dir_all(&self.root).with_context(|| format!("Can't create {}", self.root.display()))?;
         let dir = free_path(&self.root, &safe_name(name), "");
@@ -113,14 +138,35 @@ impl Library {
         Ok(file_name(&dir))
     }
 
-    pub fn save_new(&self, collection: &str, folder: &[String], request: &Saved) -> Result<Stored> {
-        let mut dir = self.collection_dir(collection)?;
-        for part in folder.iter().filter(|p| !p.trim().is_empty()) {
-            dir.push(safe_name(part));
+    /// Saves a request in a folder of a collection. When the folder already has a request with
+    /// this name, that one is either replaced or left alone, and then this is an error.
+    pub fn save_new(&self, collection: &str, folder: &[String], request: &Saved, replace: bool) -> Result<Stored> {
+        let taken = self.taken(collection)?;
+        match taken.get(&place(collection, folder, &request.name)) {
+            Some(path) if replace => self.write(&self.resolve(path)?, Value::Null, request),
+            Some(_) => bail!("There is already a request called {} here", request.name.trim()),
+            None => self.add(collection, folder, request),
         }
+    }
+
+    fn add(&self, collection: &str, folder: &[String], request: &Saved) -> Result<Stored> {
+        let mut dir = self.collection_dir(collection)?;
+        dir.extend(folder_names(folder));
         fs::create_dir_all(&dir)?;
         let file = free_path(&dir, &safe_name(&request.name), ".yml");
         self.write(&file, Value::Null, request)
+    }
+
+    /// Where each saved request of a collection is, by its place and name.
+    fn taken(&self, collection: &str) -> Result<HashMap<Place, String>> {
+        let mut entries = Vec::new();
+        collect(&self.collection_dir(collection)?, collection, "", &mut entries)?;
+        let mut taken = HashMap::new();
+        for entry in entries {
+            let dir = entry.path.rsplit_once('/').map_or("", |(dir, _)| dir);
+            taken.entry((dir.to_lowercase(), same_name(&entry.name))).or_insert(entry.path);
+        }
+        Ok(taken)
     }
 
     pub fn update(&self, path: &str, request: &Saved) -> Result<Stored> {
@@ -136,13 +182,60 @@ impl Library {
         Ok(())
     }
 
-    /// Saves converted requests as a new collection.
-    pub fn import(&self, name: &str, requests: &[ImportedRequest], variables: &[Variable]) -> Result<(String, Vec<String>)> {
-        let id = self.create(if name.trim().is_empty() { "Imported" } else { name })?;
-        let mut withheld = Vec::new();
-        for r in requests {
+    /// Removes a collection that has no requests, with its variables. Files that Reqzap
+    /// didn't make stay where they are. Returns whether there were any.
+    pub fn delete_collection(&self, id: &str) -> Result<bool> {
+        let dir = self.collection_dir(id)?;
+        let mut requests = Vec::new();
+        collect(&dir, id, "", &mut requests)?;
+        if !requests.is_empty() {
+            bail!("That collection still has requests in it");
+        }
+        if leftover_yaml(&dir, true) {
+            bail!("The folder {} has files that Reqzap can't read, so nothing was deleted", dir.display());
+        }
+        let variables = dir.join(VARIABLES_FILE);
+        if variables.exists() {
+            fs::remove_file(variables)?;
+        }
+        fs::remove_file(dir.join(ROOT_FILE))?;
+        remove_empty_folders(&dir);
+        Ok(dir.exists())
+    }
+
+    /// The names of converted requests that a collection already has.
+    pub fn already_saved(&self, collection: &str, requests: &[ImportedRequest]) -> Result<Vec<String>> {
+        let taken = self.taken(collection)?;
+        let names = distinct_names(requests);
+        let known = requests.iter().zip(names).filter(|(r, name)| taken.contains_key(&place(collection, &r.folder, name)));
+        Ok(known.map(|(_, name)| name).collect())
+    }
+
+    /// Saves converted requests, in a new collection called `name` or in an existing one.
+    /// `replace` decides about requests that the existing one already has.
+    pub fn import(
+        &self,
+        name: &str,
+        into: Option<&str>,
+        requests: &[ImportedRequest],
+        variables: &[Variable],
+        replace: bool,
+    ) -> Result<ImportDone> {
+        let id = match into {
+            Some(id) => id.to_string(),
+            None => self.create(if name.trim().is_empty() { "Imported" } else { name })?,
+        };
+        let taken = self.taken(&id)?;
+        let mut done = ImportDone { collection: id.clone(), ..ImportDone::default() };
+        for (r, name) in requests.iter().zip(distinct_names(requests)) {
+            let there = taken.get(&place(&id, &r.folder, &name));
+            if there.is_some() && !replace {
+                done.kept += 1;
+                continue;
+            }
+            done.numbered += usize::from(name != given_name(r));
             let saved = Saved {
-                name: if r.name.trim().is_empty() { "Untitled".into() } else { r.name.clone() },
+                name,
                 kind: "http".into(),
                 method: r.method.clone(),
                 url: r.url.clone(),
@@ -150,13 +243,22 @@ impl Library {
                 body: r.body.clone(),
                 fields: BTreeMap::new(),
             };
-            let stored = self.save_new(&id, &r.folder, &saved)?;
-            withheld.extend(stored.withheld.into_iter().map(|h| format!("{}: {h}", saved.name)));
+            let stored = match there {
+                Some(path) => {
+                    done.replaced.push(path.clone());
+                    self.write(&self.resolve(path)?, Value::Null, &saved)?
+                }
+                None => {
+                    done.added += 1;
+                    self.add(&id, &r.folder, &saved)?
+                }
+            };
+            done.withheld.extend(stored.withheld.into_iter().map(|h| format!("{}: {h}", saved.name)));
         }
         if !variables.is_empty() {
             self.set_variables(&id, variables)?;
         }
-        Ok((id, withheld))
+        Ok(done)
     }
 
     pub fn variables(&self, collection: &str) -> Result<Vec<Variable>> {
@@ -209,6 +311,52 @@ impl Library {
         }
         Ok(self.root.join(relative))
     }
+}
+
+/// The folder a request is in and its name, in the form used to compare them.
+type Place = (String, String);
+
+fn place(collection: &str, folder: &[String], name: &str) -> Place {
+    let path: Vec<String> = std::iter::once(collection.to_string()).chain(folder_names(folder)).collect();
+    (path.join("/").to_lowercase(), same_name(name))
+}
+
+/// Names that differ only in capitals or outer spaces count as the same.
+fn same_name(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+fn folder_names(folder: &[String]) -> impl Iterator<Item = String> + '_ {
+    folder.iter().filter(|p| !p.trim().is_empty()).map(|p| safe_name(p))
+}
+
+fn given_name(request: &ImportedRequest) -> &str {
+    Some(request.name.trim()).filter(|n| !n.is_empty()).unwrap_or("Untitled")
+}
+
+/// A name for each request, with a number where an import has one twice in the same folder.
+fn distinct_names(requests: &[ImportedRequest]) -> Vec<String> {
+    // Every given name is spoken for, so a number never takes the name of a later request.
+    let given: HashSet<Place> = requests.iter().map(|r| place("", &r.folder, given_name(r))).collect();
+    let mut used = HashSet::new();
+    let mut next = HashMap::new();
+    let name = |r: &ImportedRequest| {
+        let name = given_name(r);
+        let first = place("", &r.folder, name);
+        if used.insert(first.clone()) {
+            return name.to_string();
+        }
+        let n = next.entry(first).or_insert(2);
+        loop {
+            let numbered = format!("{name} {n}");
+            *n += 1;
+            let place = place("", &r.folder, &numbered);
+            if !given.contains(&place) && used.insert(place) {
+                return numbered;
+            }
+        }
+    };
+    requests.iter().map(name).collect()
 }
 
 /// Headers that usually carry a password or token.
@@ -323,7 +471,40 @@ fn collect(dir: &Path, path: &str, folder: &str, found: &mut Vec<Entry>) -> Resu
     Ok(())
 }
 
-fn folders(dir: &Path) -> Result<Vec<PathBuf>> {
+/// Whether a folder without requests still has a YAML file that isn't one of the usual
+/// extras. It may be a damaged request, or one that can't be read right now.
+fn leftover_yaml(dir: &Path, top: bool) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else { return true };
+    for entry in entries {
+        let Ok(entry) = entry else { return true };
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        if name.starts_with('.') || (top && name == "environments") {
+            continue;
+        }
+        let path = entry.path();
+        let extra = name == FOLDER_FILE || (top && name == ROOT_FILE);
+        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        if (is_dir && leftover_yaml(&path, false)) || (!is_dir && !extra && path.extension().is_some_and(|e| e == "yml")) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Removes a folder and the folders in it, as far as they hold nothing but folder settings.
+fn remove_empty_folders(dir: &Path) {
+    for sub in folders(dir).unwrap_or_default() {
+        remove_empty_folders(&sub);
+    }
+    let only_settings = fs::read_dir(dir).is_ok_and(|mut all| all.all(|e| e.is_ok_and(|e| e.file_name() == FOLDER_FILE)));
+    if only_settings {
+        let _ = fs::remove_file(dir.join(FOLDER_FILE));
+        // This only ever removes an empty folder.
+        let _ = fs::remove_dir(dir);
+    }
+}
+
+pub(crate) fn folders(dir: &Path) -> Result<Vec<PathBuf>> {
     if !dir.exists() {
         return Ok(vec![]);
     }
@@ -339,7 +520,7 @@ fn folders(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 

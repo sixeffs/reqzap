@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use reqzap_core::host::{Host, Imported};
+use reqzap_core::host::{Host, Imported, ImportedRequest};
 use reqzap_core::library::{Library, Saved, Variable};
 use reqzap_core::modules::Modules;
 
@@ -83,8 +83,9 @@ async fn an_import_survives_a_round_trip_without_leaking_secrets() {
 
     let found = import("import_postman", POSTMAN).await.unwrap();
     let variables = [Variable { name: "token".into(), value: "s3cret".into(), secret: true }];
-    let (id, withheld) = library.import(&found.name, &found.requests, &variables).unwrap();
-    assert_eq!(withheld, ["Add: Authorization"], "a real password is withheld and a placeholder is kept");
+    let done = library.import(&found.name, None, &found.requests, &variables, false).unwrap();
+    let id = done.collection;
+    assert_eq!(done.withheld, ["Add: Authorization"], "a real password is withheld and a placeholder is kept");
 
     let collection = &library.collections().unwrap()[0];
     assert_eq!((collection.name.as_str(), collection.requests.len()), ("Shop", 5));
@@ -96,7 +97,85 @@ async fn an_import_survives_a_round_trip_without_leaking_secrets() {
 
     let everything: String = walk(folder.path()).iter().map(|f| std::fs::read_to_string(f).unwrap()).collect();
     assert!(!everything.contains("dTpw") && !everything.contains("s3cret"));
-    assert_eq!(library.import("Shop", &[], &[]).unwrap().0, "Shop 2", "nothing is overwritten");
+
+    // A second import never makes a second Shop.
+    assert!(library.import(" shop", None, &found.requests, &[], false).is_err());
+    assert_eq!(library.already_saved(&id, &found.requests).unwrap().len(), 5);
+    let mut changed = found.requests.clone();
+    changed[0].url = "https://new.test".into();
+    changed[1].name = "Remove".into();
+    let done = library.import("", Some(&id), &changed, &[], false).unwrap();
+    assert_eq!((done.added, done.kept, done.replaced.len()), (1, 4, 0));
+    assert_eq!(library.read(&entry.path).unwrap(), saved, "what was there is kept");
+    let done = library.import("", Some(&id), &changed, &[], true).unwrap();
+    assert_eq!((done.added, done.kept, done.replaced.len()), (0, 0, 5));
+    assert_eq!(library.read(&entry.path).unwrap().url, "https://new.test");
+    let all = library.collections().unwrap();
+    assert_eq!((all.len(), all[0].requests.len()), (1, 6));
+}
+
+#[test]
+fn names_are_never_repeated() {
+    let folder = tempfile::tempdir().unwrap();
+    let library = Library::open(folder.path());
+    let id = library.create("Demo").unwrap();
+    assert!(library.create("demo ").is_err());
+    let first = library.save_new(&id, &[], &request("Get"), false).unwrap();
+    assert!(library.save_new(&id, &[], &request("get"), false).is_err());
+    // The same name in another folder is another request.
+    library.save_new(&id, &["Sub".into()], &request("Get"), false).unwrap();
+    let other = Saved { url: "https://b.test".into(), ..request("Get") };
+    assert_eq!(library.save_new(&id, &[], &other, true).unwrap().path, first.path);
+    assert_eq!(library.read(&first.path).unwrap(), other);
+
+    // Repeats inside one import get a number that nothing else uses.
+    let named = |name: &str| ImportedRequest {
+        name: name.into(),
+        folder: vec![],
+        method: "GET".into(),
+        url: "https://a.test".into(),
+        headers: vec![],
+        body: String::new(),
+    };
+    let twice = ["Ping", "Ping", "Ping 2", "ping"].map(named);
+    let done = library.import("Twice", None, &twice, &[], false).unwrap();
+    assert_eq!((done.added, done.numbered), (4, 2));
+    let names = || -> Vec<String> {
+        let all = library.collections().unwrap();
+        all.iter().find(|c| c.name == "Twice").unwrap().requests.iter().map(|r| r.name.clone()).collect()
+    };
+    assert_eq!(names(), ["Ping 2", "Ping 3", "Ping", "ping 4"]);
+    assert_eq!(library.import("", Some("Twice"), &twice, &[], true).unwrap().replaced.len(), 4);
+    assert_eq!(names().len(), 4, "importing it again finds the numbered ones");
+}
+
+#[test]
+fn only_an_empty_collection_can_be_deleted() {
+    let folder = tempfile::tempdir().unwrap();
+    let library = Library::open(folder.path());
+    let id = library.create("Demo").unwrap();
+    let stored = library.save_new(&id, &["Sub".into()], &request("Get"), false).unwrap();
+    library.set_variables(&id, &[Variable { name: "a".into(), value: "1".into(), secret: false }]).unwrap();
+    assert!(!library.collections().unwrap()[0].empty);
+    assert!(library.delete_collection(&id).is_err());
+    library.delete(&stored.path).unwrap();
+    assert!(library.collections().unwrap()[0].empty);
+
+    // A damaged request isn't thrown away unseen.
+    let damaged = folder.path().join("Demo/Broken.yml");
+    std::fs::write(&damaged, "info: [").unwrap();
+    assert!(!library.collections().unwrap()[0].empty);
+    assert!(library.delete_collection(&id).is_err() && damaged.exists());
+    std::fs::remove_file(&damaged).unwrap();
+    assert!(!library.delete_collection(&id).unwrap());
+    assert!(!folder.path().join("Demo").exists());
+
+    // Files from elsewhere stay.
+    let id = library.create("Notes").unwrap();
+    std::fs::write(folder.path().join("Notes/readme.txt"), "mine").unwrap();
+    assert!(library.delete_collection(&id).unwrap());
+    assert!(folder.path().join("Notes/readme.txt").exists() && library.collections().unwrap().is_empty());
+    assert!(library.delete_collection("../x").is_err() && library.delete_collection(&id).is_err());
 }
 
 fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
@@ -129,7 +208,7 @@ fn module_requests_keep_their_fields() {
     let id = library.create("Mine").unwrap();
     let fields = [("message".to_string(), "{}".to_string()), ("proto".into(), "line\nline".into())].into();
     let saved = Saved { kind: "grpc".into(), method: String::new(), fields, ..request("Call") };
-    let stored = library.save_new(&id, &[], &saved).unwrap();
+    let stored = library.save_new(&id, &[], &saved, false).unwrap();
     assert_eq!(library.read(&stored.path).unwrap(), saved);
 }
 
@@ -143,9 +222,9 @@ fn names_and_paths_cannot_escape_the_library() {
         assert!(library.read(bad).is_err() && library.delete(bad).is_err(), "{bad}");
     }
     let odd = ["..".to_string(), "a/b".into(), "NUL".into()];
-    let stored = library.save_new(&id, &odd, &request("con.txt")).unwrap();
+    let stored = library.save_new(&id, &odd, &request("con.txt"), false).unwrap();
     assert_eq!(stored.path, format!("{id}/Untitled/a-b/NUL_/con.txt_.yml"));
-    assert_eq!(library.save_new(&id, &odd, &request("CON.txt")).unwrap().path.ends_with("yml"), true);
+    assert_eq!(library.save_new(&id, &odd, &request("CON-txt"), false).unwrap().path.ends_with("yml"), true);
     assert!(library.delete(&format!("{id}/opencollection.yml")).is_err(), "only requests can be deleted");
 }
 

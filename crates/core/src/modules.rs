@@ -1,6 +1,7 @@
 //! Finding, checking, installing and removing modules.
 //!
-//! A module file is a zip with exactly two parts: `module.json` and `module.wasm`.
+//! A module file is a zip with `module.json` and `module.wasm`. It can also hold the licenses
+//! of the code inside it, which the app ignores.
 
 use std::collections::HashMap;
 use std::fs;
@@ -11,12 +12,14 @@ use std::sync::Mutex;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use url::Url;
 
 use crate::host::Host;
 use crate::http;
 
 pub const API_VERSION: &str = "0.1";
 const MAX_PACKAGE: usize = 20 * 1024 * 1024;
+const MAX_LIST: usize = 2 * 1024 * 1024;
 const MAX_WASM: u64 = 40 * 1024 * 1024;
 const MAX_MANIFEST: u64 = 64 * 1024;
 
@@ -109,7 +112,7 @@ impl Manifest {
     }
 }
 
-/// The public list of reviewed modules: one static JSON file.
+/// A list of modules: one static JSON file, `index.json`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Registry {
     pub modules: Vec<Listing>,
@@ -122,7 +125,10 @@ pub struct Listing {
     pub version: String,
     pub publisher: String,
     pub description: String,
+    /// Filled in by the app with the place the list came from.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub repository: String,
+    /// A full address, or a file next to the list.
     pub download: String,
     pub sha256: String,
 }
@@ -192,34 +198,54 @@ impl Modules {
         Ok((installed, wasm))
     }
 
-    pub async fn registry(&self, address: &str) -> Result<Registry> {
-        let bytes = self.download(address, 2 * 1024 * 1024).await?;
-        serde_json::from_slice(&bytes).context("The module list isn't readable")
+    /// The modules a source offers.
+    pub async fn list(&self, source: &Source) -> Result<Vec<Listing>> {
+        if let Some(bytes) = self.fetch(&source.list, MAX_LIST).await? {
+            let registry: Registry = serde_json::from_slice(&bytes).context("The module list isn't readable")?;
+            return registry
+                .modules
+                .into_iter()
+                .map(|module| {
+                    let download = source.list.join(&module.download).context("The module list isn't readable")?;
+                    // The list doesn't get to say who it comes from.
+                    Ok(Listing { download: download.into(), repository: source.name.clone(), ..module })
+                })
+                .collect();
+        }
+        let Some(address) = &source.single else { bail!("There is no module list at {}", source.name) };
+        let Some(bytes) = self.fetch(address, MAX_PACKAGE).await? else {
+            bail!("No modules found in {}. It may be private, or its newest release has no modules", source.name);
+        };
+        let (manifest, _) = unpack(&bytes)?;
+        Ok(vec![Listing {
+            id: manifest.id,
+            name: manifest.name,
+            version: manifest.version,
+            publisher: manifest.publisher,
+            description: manifest.description,
+            repository: source.name.clone(),
+            download: address.to_string(),
+            sha256: checksum(&bytes),
+        }])
     }
 
-    /// Downloads a module from the reviewed list and checks it against the
-    /// checksum published there.
-    pub async fn propose_listed(&self, host: &Host, listing: &Listing) -> Result<Proposal> {
-        let bytes = self.download(&listing.download, MAX_PACKAGE).await?;
+    /// Downloads a module from a list and checks it against the checksum
+    /// published there.
+    pub async fn propose_listed(&self, host: &Host, listing: &Listing, reviewed: bool) -> Result<Proposal> {
+        let address = Url::parse(&listing.download).context("That address isn't valid")?;
+        let Some(bytes) = self.fetch(&address, MAX_PACKAGE).await? else {
+            bail!("{} is no longer at {}. Load the list again", listing.name, listing.repository);
+        };
         let actual = checksum(&bytes);
         if !actual.eq_ignore_ascii_case(&listing.sha256) {
             bail!("{} doesn't match its published checksum, so it was not installed", listing.name);
         }
-        let proposal = self.propose_bytes(host, &bytes, &listing.repository, true)?;
+        let proposal = self.propose_bytes(host, &bytes, &listing.repository, reviewed)?;
         if proposal.manifest.id != listing.id || proposal.manifest.version != listing.version {
             self.discard(&proposal.sha256);
             bail!("The file isn't the {} {} that the list promised", listing.name, listing.version);
         }
         Ok(proposal)
-    }
-
-    /// Fetches `module.reqzap` from the newest release of any GitHub repository.
-    pub async fn propose_github(&self, host: &Host, link: &str) -> Result<Proposal> {
-        let address = github_download(link)?;
-        let bytes = self.download(&address, MAX_PACKAGE).await.with_context(|| {
-            "That repository has no release with a module.reqzap file, or it is private".to_string()
-        })?;
-        self.propose_bytes(host, &bytes, link.trim(), false)
     }
 
     pub fn propose_bytes(&self, host: &Host, bytes: &[u8], source: &str, reviewed: bool) -> Result<Proposal> {
@@ -275,24 +301,22 @@ impl Modules {
         Ok(())
     }
 
-    async fn download(&self, address: &str, limit: usize) -> Result<Vec<u8>> {
-        let url = url::Url::parse(address).context("That address isn't valid")?;
-        let local = matches!(url.host_str(), Some("127.0.0.1" | "localhost"));
-        if url.scheme() != "https" && !local {
+    /// Downloads a file, or gives `None` when there isn't one at that address.
+    async fn fetch(&self, address: &Url, limit: usize) -> Result<Option<Vec<u8>>> {
+        let local = matches!(address.host_str(), Some("127.0.0.1" | "localhost"));
+        if address.scheme() != "https" && !local {
             bail!("Modules can only be downloaded over https");
         }
-        let reply = self
-            .client
-            .get(url)
-            .send()
-            .await
-            .and_then(|r| r.error_for_status())
-            .map_err(|e| anyhow!(http::explain(&e)))?;
+        let reply = self.client.get(address.clone()).send().await.map_err(|e| anyhow!(http::explain(&e)))?;
+        if reply.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let reply = reply.error_for_status().map_err(|e| anyhow!(http::explain(&e)))?;
         let (bytes, cut) = http::read_limited(reply, limit).await?;
         if cut {
             bail!("The file is too large");
         }
-        Ok(bytes)
+        Ok(Some(bytes))
     }
 }
 
@@ -327,22 +351,42 @@ pub fn checksum(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-/// Turns "owner/repo" or a GitHub link into a download address. It avoids the
-/// GitHub API, which allows only 60 requests an hour without signing in.
-pub fn github_download(link: &str) -> Result<String> {
-    let link = link.trim().trim_end_matches('/').trim_end_matches(".git");
-    let path = link
-        .strip_prefix("https://github.com/")
-        .or_else(|| link.strip_prefix("github.com/"))
-        .unwrap_or(link);
-    let mut parts = path.split('/');
-    let valid = |s: &str| {
-        !s.is_empty() && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-    };
-    match (parts.next(), parts.next()) {
-        (Some(owner), Some(repo)) if valid(owner) && valid(repo) => {
-            Ok(format!("https://github.com/{owner}/{repo}/releases/latest/download/module.reqzap"))
+/// Where modules are downloaded from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    /// "owner/repository", or the address of a list kept somewhere else.
+    pub name: String,
+    /// The module list. Files it names are looked up next to it.
+    pub list: Url,
+    /// Where a repository with one module and no list keeps that module.
+    pub single: Option<Url>,
+}
+
+impl Source {
+    /// Reads "owner/repo", a GitHub link, or the https address of a module list.
+    pub fn parse(text: &str) -> Result<Self> {
+        let text = text.trim().trim_end_matches('/');
+        let github = ["https://github.com/", "https://www.github.com/", "github.com/"].iter().find_map(|p| text.strip_prefix(p));
+        if github.is_none() && text.contains("://") {
+            let list = Url::parse(text).context("That address isn't valid")?;
+            return Ok(Self { name: text.into(), list, single: None });
         }
-        _ => bail!("Enter a GitHub repository, such as owner/repository"),
+        let mut parts = github.unwrap_or(text).split('/');
+        let valid = |s: &str| {
+            !s.is_empty() && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        };
+        match (parts.next(), parts.next().map(|repo| repo.trim_end_matches(".git"))) {
+            (Some(owner), Some(repo)) if valid(owner) && valid(repo) => {
+                // These links avoid the GitHub API, which allows only 60 requests
+                // an hour without signing in.
+                let files = Url::parse(&format!("https://github.com/{owner}/{repo}/releases/latest/download/"))?;
+                Ok(Self {
+                    name: format!("{owner}/{repo}"),
+                    list: files.join("index.json")?,
+                    single: Some(files.join("module.reqzap")?),
+                })
+            }
+            _ => bail!("Enter a GitHub repository, such as owner/repository"),
+        }
     }
 }

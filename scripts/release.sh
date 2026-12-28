@@ -29,11 +29,11 @@ case "$1" in
     gh run download "$GITHUB_RUN_ID" --dir "$files"
     node scripts/changelog.mjs notes > "$RUNNER_TEMP/notes.md"
     shopt -s nullglob
-    installers=("$files"/build-*/target/release/bundle/*/*.{exe,dmg,deb})
+    installers=("$files"/build-*/target/release/bundle/*/*.{exe,dmg,deb,rpm,tar.gz})
     # Modules run on every system, so the copy built on Linux is enough.
     modules=("$files"/build-Linux/registry/*.reqzap "$files"/build-Linux/registry/index.json)
-    if [ "${#installers[@]}" -ne 3 ]; then
-      echo "Expected an installer for each of the three systems, but found ${#installers[@]}."
+    if [ "${#installers[@]}" -ne 5 ]; then
+      echo "Expected one installer each for Windows and macOS and three for Linux, but found ${#installers[@]}."
       exit 1
     fi
     gh release create "v$version" --draft --target "$GITHUB_SHA" --title "Reqzap $version" \
