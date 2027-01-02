@@ -1,15 +1,16 @@
 {
   "id": "events",
   "name": "Live events",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "0.1",
   "publisher": "Reqzap",
-  "description": "Listen to server-sent events (SSE) and watch each one arrive.",
+  "description": "Listen to server-sent events (SSE) and watch each one arrive. With a body, the request is sent as POST.",
   "permissions": ["network:entered-address"],
   "requestType": {
     "label": "Events",
     "live": true,
     "listenOnly": true,
-    "urlPlaceholder": "https://api.example.com/events"
+    "urlPlaceholder": "https://api.example.com/events",
+    "fields": [{ "id": "content", "label": "Body", "kind": "json" }]
   }
 }

@@ -41,6 +41,8 @@ struct Reader {
     forms: Vec<String>,
     files: Vec<String>,
     auth: Vec<String>,
+    /// Requests that use values Postman makes up itself, such as {{$guid}}.
+    made_up: Vec<String>,
 }
 
 impl Reader {
@@ -65,6 +67,9 @@ impl Reader {
         // The shortest form of a request is only its address.
         let address = if request.is_string() { request } else { &request["url"] };
         let mut url = if address.is_string() { string(address) } else { string(&address["raw"]) };
+        if url.is_empty() {
+            url = from_parts(address);
+        }
         for variable in enabled(&address["variable"]) {
             let value = plain(&variable["value"]);
             if !value.is_empty() {
@@ -115,6 +120,13 @@ impl Reader {
         if !has_type && !text.is_empty() && !kind.is_empty() {
             headers.push(field("Content-Type", kind));
         }
+        let texts = headers.iter().map(|h| h.value.as_str()).chain([url.as_str(), text.as_str()]);
+        let mut made_up: Vec<&str> = texts.flat_map(made_up_values).collect();
+        made_up.sort();
+        made_up.dedup();
+        if !made_up.is_empty() {
+            self.made_up.push(format!("{name} ({})", made_up.join(", ")));
+        }
         self.requests.push(ImportedRequest {
             name,
             folder: folder.to_vec(),
@@ -152,6 +164,17 @@ impl Reader {
                 return;
             }
             "apikey" => field(&get("key"), &get("value")),
+            "oauth2" if !get("accessToken").trim().is_empty() => {
+                let token = get("accessToken");
+                if get("addTokenTo") == "queryParams" {
+                    url.push(if url.contains('?') { '&' } else { '?' });
+                    url.push_str(&format!("access_token={}", token.trim()));
+                    return;
+                }
+                // Postman leaves the prefix out of the file when it is the usual one.
+                let prefix = Some(get("headerPrefix")).filter(|p| !p.trim().is_empty()).unwrap_or("Bearer".into());
+                field("Authorization", &format!("{} {}", prefix.trim(), token.trim()))
+            }
             other => {
                 self.auth.push(format!("{name} ({other})"));
                 return;
@@ -171,6 +194,7 @@ impl Reader {
             (&self.forms, "Form bodies aren't supported yet, so these have no body"),
             (&self.files, "File bodies aren't supported yet, so these have no body"),
             (&self.auth, "These need their sign-in added by hand"),
+            (&self.made_up, "Postman fills in some values by itself, which Reqzap can't. Replace them in these"),
         ] {
             if !list.is_empty() {
                 notes.push(format!("{what}: {}", list.join(", ")));
@@ -178,6 +202,54 @@ impl Reader {
         }
         notes
     }
+}
+
+/// Puts an address together when the file has only its parts.
+fn from_parts(address: &Value) -> String {
+    let join = |part: &Value, mark: &str| match part.as_array() {
+        Some(list) => {
+            let words = list.iter().map(|p| if p.is_object() { plain(&p["value"]) } else { plain(p) });
+            words.collect::<Vec<_>>().join(mark)
+        }
+        None => plain(part),
+    };
+    let host = join(&address["host"], ".");
+    if host.is_empty() {
+        return String::new();
+    }
+    let protocol = string(&address["protocol"]);
+    let mut url = match protocol.trim_end_matches("://") {
+        // The variable usually holds the protocol as well.
+        "" if host.starts_with("{{") || host.contains("://") => host,
+        "" => format!("http://{host}"),
+        protocol => format!("{protocol}://{host}"),
+    };
+    let port = plain(&address["port"]);
+    if !port.is_empty() {
+        url.push_str(&format!(":{port}"));
+    }
+    let path = join(&address["path"], "/");
+    if !path.is_empty() {
+        url.push_str(&format!("/{}", path.trim_start_matches('/')));
+    }
+    let query = enabled(&address["query"]).map(|q| match &q["value"] {
+        Value::Null => string(&q["key"]),
+        value => format!("{}={}", string(&q["key"]), plain(value)),
+    });
+    let query = query.collect::<Vec<_>>().join("&");
+    if !query.is_empty() {
+        url.push_str(&format!("?{query}"));
+    }
+    let hash = string(&address["hash"]);
+    if !hash.is_empty() {
+        url.push_str(&format!("#{hash}"));
+    }
+    url
+}
+
+/// Every {{$name}} in a text.
+fn made_up_values(text: &str) -> impl Iterator<Item = &str> {
+    text.match_indices("{{$").filter_map(|(at, _)| Some(&text[at..at + text[at..].find("}}")? + 2]))
 }
 
 /// Replaces a path part such as `:id`, but not `:idea`.

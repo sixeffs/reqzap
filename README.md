@@ -40,11 +40,11 @@ On Linux you need a 64-bit Intel or AMD system with glibc 2.35 or newer and WebK
 
 | Module | What it does | Not supported yet |
 | --- | --- | --- |
-| GraphQL | Queries with variables | Subscriptions |
-| WebSocket | Live connection, both ways | Sending binary messages |
-| Live events | Server-sent events (SSE) | Reconnecting by itself |
+| GraphQL | Queries with variables and an operation name | Subscriptions |
+| WebSocket | Live connection, both ways, with saved messages to send on connecting | Sending binary messages |
+| Live events | Server-sent events (SSE), also in answer to a POST body | Reconnecting by itself |
 | SOAP | SOAP 1.1 and 1.2 | Reading a WSDL file |
-| gRPC | Single answers and server streams, from a pasted .proto file | Client streams, reflection, imports of your own .proto files |
+| gRPC | Single messages and streams, from the server's own description (reflection) or pasted .proto files | Showing a stream while it arrives, compressed answers |
 | Import from Postman | Collections 2.0 and 2.1, with folders, variables and sign-in | Scripts, form and file bodies, environments |
 | Import from cURL | One command from Bash, Windows or PowerShell | Forms and files |
 
@@ -119,6 +119,18 @@ notes and the installers and modules attached.
    and makes a draft release. If one system fails, re-run only that part.
 5. Try the draft, then merge the branch into `master`. That publishes the draft as it is, without
    building again, and stops if `master` has any other code.
+
+### Release only the modules
+
+Modules can change without a new version of the app.
+
+1. Raise the version in `module.json` and `Cargo.toml` of each module that changed, and describe the changes in
+   [modules/CHANGELOG.md](modules/CHANGELOG.md) under the same version and date.
+2. Push it to a branch called `release/modules-VERSION`. The draft release gets all the modules, and the installers of
+   the app's current version as they are. It stops if the app's own code has changed.
+3. Try the draft, then merge the branch into `master` to publish it.
+
+The app looks for modules only in the newest release, so every release has to contain all of them.
 
 ## Contribute
 

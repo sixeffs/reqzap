@@ -1,7 +1,7 @@
 {
   "id": "graphql",
   "name": "GraphQL",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "0.1",
   "publisher": "Reqzap",
   "description": "Write queries with variables and send them to any GraphQL server.",
@@ -11,6 +11,7 @@
     "live": false,
     "urlPlaceholder": "https://api.example.com/graphql",
     "fields": [
+      { "id": "operation", "label": "Operation name", "kind": "text" },
       { "id": "query", "label": "Query", "kind": "code" },
       { "id": "variables", "label": "Variables", "kind": "json" }
     ]

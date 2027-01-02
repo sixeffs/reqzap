@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use reqzap_core::host::{Host, ModuleResponse, Run};
+use reqzap_core::host::{Entry, Host, ModuleResponse, Run};
 use reqzap_core::http::Field;
 use reqzap_core::modules::Permission;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -21,6 +21,12 @@ pub fn wasm(name: &str) -> Vec<u8> {
 
 pub fn field(name: &str, value: &str) -> Field {
     Field { name: name.into(), value: value.into() }
+}
+
+/// The version in the module's own manifest.
+pub fn version(name: &str) -> String {
+    let manifest = std::fs::read(repo().join(format!("modules/{name}/module.json"))).unwrap();
+    serde_json::from_slice::<serde_json::Value>(&manifest).unwrap()["version"].as_str().unwrap().into()
 }
 
 /// The module's own manifest and code, packed the way people download it.
@@ -99,6 +105,25 @@ pub async fn serve_files(files: Vec<(&'static str, Vec<u8>)>) -> String {
         }
     });
     address
+}
+
+/// Runs a module to its end, and also gives the lines of its list as "kind text".
+pub async fn watch(
+    name: &str,
+    url: &str,
+    mut input: Vec<Field>,
+    headers: Vec<Field>,
+) -> (anyhow::Result<Option<ModuleResponse>>, Vec<String>) {
+    input.push(field("url", url));
+    let (entries, mut log) = mpsc::unbounded_channel::<Entry>();
+    let (_out, outgoing) = mpsc::unbounded_channel();
+    let run = Run { permissions: vec![Permission::EnteredAddress], url: url.into(), input, headers, entries, outgoing };
+    let done = Host::new().unwrap().run(&wasm(name), run).await;
+    let mut lines = Vec::new();
+    while let Ok(entry) = log.try_recv() {
+        lines.push(format!("{} {}", entry.kind, entry.text));
+    }
+    (done, lines)
 }
 
 pub async fn run(

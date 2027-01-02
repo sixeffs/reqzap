@@ -7,15 +7,24 @@ struct Events;
 
 impl Guest for Events {
     fn run(input: Vec<Field>, mut headers: Vec<Field>) -> Result<Option<Response>, String> {
-        let url = input.iter().find(|f| f.name == "url").map_or("", |f| f.value.as_str());
-        if !headers.iter().any(|h| h.name.eq_ignore_ascii_case("accept")) {
-            headers.push(Field { name: "accept".into(), value: "text/event-stream".into() });
+        let value = |name: &str| input.iter().find(|f| f.name == name).map_or("", |f| f.value.as_str());
+        let mut add = |name: &str, value: &str| {
+            if !headers.iter().any(|h| h.name.eq_ignore_ascii_case(name)) {
+                headers.push(Field { name: name.into(), value: value.into() });
+            }
+        };
+        add("accept", "text/event-stream");
+        // Services that stream an answer to a question, such as AI models, expect it in a POST body.
+        // The field isn't called "body", because the app keeps that name for the body of a plain HTTP request.
+        let asks = !value("content").trim().is_empty();
+        if asks {
+            add("content-type", "application/json");
         }
         let stream = HttpStream::open(&StreamRequest {
-            method: "GET".into(),
-            url: url.into(),
+            method: if asks { "POST" } else { "GET" }.into(),
+            url: value("url").into(),
             headers,
-            body: vec![],
+            body: if asks { value("content").into() } else { vec![] },
             http2: false,
         })?;
         let kind = stream.headers().into_iter().find(|h| h.name == "content-type").map_or(String::new(), |h| h.value);
@@ -36,13 +45,24 @@ impl Guest for Events {
         }
         emit(EntryKind::Info, "Listening");
         let mut reader = Reader::default();
-        while let Some(piece) = stream.next()? {
-            for event in reader.push(&piece) {
-                emit(EntryKind::Received, &event);
+        loop {
+            match stream.next() {
+                Ok(Some(piece)) => {
+                    for event in reader.push(&piece) {
+                        emit(EntryKind::Received, &event);
+                    }
+                }
+                Ok(None) => {
+                    emit(EntryKind::Info, "The server ended the stream");
+                    return Ok(None);
+                }
+                // Returning this as an error would hide every event that did arrive.
+                Err(error) => {
+                    emit(EntryKind::Info, &format!("The connection broke: {error}"));
+                    return Ok(None);
+                }
             }
         }
-        emit(EntryKind::Info, "The server ended the stream");
-        Ok(None)
     }
 }
 

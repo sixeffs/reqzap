@@ -1,6 +1,7 @@
 name: Build
 # A new version goes to a branch called release/VERSION first. That builds and tests it on every
 # system, and makes a draft release to try. Merging the branch into master publishes that same draft.
+# A release of the modules alone does the same on a branch called release/modules-VERSION, without new installers.
 on:
   push:
     branches: [master, "release/**"]
@@ -56,8 +57,9 @@ jobs:
       - run: cargo build --release --target wasm32-wasip2
         working-directory: modules
       - run: cargo test -p reqzap-core
-      - run: npm run bundle
-      - if: runner.os == 'Linux'
+      - if: ${{ !startsWith(github.ref, 'refs/heads/release/modules-') }}
+        run: npm run bundle
+      - if: ${{ runner.os == 'Linux' && !startsWith(github.ref, 'refs/heads/release/modules-') }}
         run: bash scripts/linux-archive.sh
       - uses: actions/upload-artifact@v7
         with:

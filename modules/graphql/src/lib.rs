@@ -16,7 +16,12 @@ impl Guest for GraphQl {
             "" => serde_json::json!({}),
             text => serde_json::from_str(text).map_err(|e| format!("Variables are not valid JSON: {e}"))?,
         };
-        let body = serde_json::json!({ "query": value(&input, "query"), "variables": variables });
+        let mut body = serde_json::json!({ "query": value(&input, "query"), "variables": variables });
+        // Needed only when the text holds several operations.
+        let operation = value(&input, "operation").trim();
+        if !operation.is_empty() {
+            body["operationName"] = operation.into();
+        }
         if !headers.iter().any(|h| h.name.eq_ignore_ascii_case("content-type")) {
             headers.push(Field { name: "content-type".into(), value: "application/json".into() });
         }

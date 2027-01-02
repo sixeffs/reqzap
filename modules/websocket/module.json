@@ -1,15 +1,15 @@
 {
   "id": "websocket",
   "name": "WebSocket",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "0.1",
   "publisher": "Reqzap",
-  "description": "Hold a live connection open, send messages and watch replies arrive.",
+  "description": "Hold a live connection open, send messages and watch replies arrive. Messages under \"On connect\" are sent first.",
   "permissions": ["network:entered-address"],
   "requestType": {
     "label": "WebSocket",
     "live": true,
     "urlPlaceholder": "wss://echo.example.com",
-    "fields": []
+    "fields": [{ "id": "messages", "label": "On connect", "kind": "code" }]
   }
 }

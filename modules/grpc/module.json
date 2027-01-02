@@ -1,10 +1,10 @@
 {
   "id": "grpc",
   "name": "gRPC",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "0.1",
   "publisher": "Reqzap",
-  "description": "Paste a .proto file, write the message as JSON and call any method.",
+  "description": "Call any method with a message written as JSON. Many servers describe their methods themselves. For others, paste the .proto files.",
   "permissions": ["network:entered-address"],
   "requestType": {
     "label": "gRPC",
@@ -12,7 +12,7 @@
     "fields": [
       { "id": "method", "label": "Method", "kind": "text" },
       { "id": "message", "label": "Message", "kind": "json", "initial": "{}" },
-      { "id": "proto", "label": "Proto file", "kind": "code" }
+      { "id": "proto", "label": "Proto files", "kind": "code" }
     ]
   }
 }

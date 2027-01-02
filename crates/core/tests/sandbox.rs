@@ -159,7 +159,7 @@ async fn installs_from_a_list_only_when_the_checksum_matches() {
     let mut listing = Listing {
         id: "graphql".into(),
         name: "GraphQL".into(),
-        version: "0.1.0".into(),
+        version: version("graphql"),
         publisher: "Reqzap".into(),
         description: String::new(),
         repository: "example".into(),
@@ -177,7 +177,7 @@ async fn installs_from_a_list_only_when_the_checksum_matches() {
     modules.confirm(&proposal.sha256).unwrap();
     assert_eq!(modules.installed().unwrap()[0].manifest.id, "graphql");
     let again = modules.propose_listed(&host, &listing, true).await.unwrap();
-    assert_eq!((again.replaces.as_deref(), again.new_permissions.len()), (Some("0.1.0"), 0));
+    assert_eq!((again.replaces.as_deref(), again.new_permissions.len()), (Some(version("graphql").as_str()), 0));
 
     modules.remove("graphql").unwrap();
     assert!(modules.installed().unwrap().is_empty());
@@ -215,17 +215,17 @@ async fn lists_and_installs_every_module_in_one_release() {
     let (graphql, soap) = (common::package("graphql"), common::package("soap"));
     let entry = |id: &str, file: &[u8]| {
         serde_json::json!({
-            "id": id, "name": id, "version": "0.1.0", "publisher": "Acme", "description": "",
+            "id": id, "name": id, "version": version(id), "publisher": "Acme", "description": "",
             // A list can't pass itself off as another repository.
             "repository": "sixeffs/reqzap",
-            "download": format!("{id}-0.1.0.reqzap"), "sha256": checksum(file),
+            "download": format!("{id}.reqzap"), "sha256": checksum(file),
         })
     };
     let index = serde_json::json!({ "modules": [entry("graphql", &graphql), entry("soap", &soap)] });
     let files = vec![
         ("index.json", index.to_string().into_bytes()),
-        ("graphql-0.1.0.reqzap", graphql),
-        ("soap-0.1.0.reqzap", soap),
+        ("graphql.reqzap", graphql),
+        ("soap.reqzap", soap),
     ];
     let listed = modules.list(&release(&serve_files(files).await)).await.unwrap();
     assert_eq!(listed.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["graphql", "soap"]);

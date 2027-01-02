@@ -71,6 +71,70 @@ async fn curl_commands_convert_from_every_kind_of_shell() {
     assert!(import("import_curl", "wget https://a.test").await.is_err());
 }
 
+#[tokio::test]
+async fn curl_commands_keep_their_address_and_odd_characters() {
+    let one = async |text: &str| {
+        let mut found = import("import_curl", text).await.unwrap();
+        (found.requests.remove(0), found.notes)
+    };
+    // What Chrome copies when the body holds a quote, a line break, an exclamation mark or an emoji.
+    let (r, notes) = one(r#"curl 'https://a.test/x' \
+  -H 'content-type: application/json' \
+  --data-raw $'{"t":"it\'s \u0021\n\ud83d\ude00 \x41\101 \\n","p":"$\'"}'"#)
+    .await;
+    assert_eq!(r.body, "{\"t\":\"it's !\n\u{1f600} AA \\n\",\"p\":\"$'\"}");
+    assert_eq!((r.url.as_str(), notes.len()), ("https://a.test/x", 0));
+    // Inside other quotes, $' is ordinary text.
+    let (r, _) = one("curl https://a.test -d 'cost $' -d \"it$'s\" -d \\$'x'").await;
+    assert_eq!(r.body, "cost $&it$'s&$x");
+    assert!(import("import_curl", "curl https://a.test -d $'open").await.unwrap_err().to_string().contains("never closed"));
+
+    for command in ["-sX POST https://a.test/x", "-sXPOST https://a.test/x", "https://a.test/x -sSLX POST"] {
+        let (r, notes) = one(&format!("curl {command}")).await;
+        assert_eq!((r.method.as_str(), r.url.as_str(), notes.len()), ("POST", "https://a.test/x", 0), "{command}");
+    }
+    for option in ["--proxy http://p.test:1", "-x p.test:1", "--cacert ca.pem", "-E me.pem", "--resolve a:1:b", "-sx p.test"] {
+        let (r, notes) = one(&format!("curl {option} https://a.test/x")).await;
+        assert_eq!(r.url, "https://a.test/x", "{option}");
+        assert_eq!(notes.len(), 1, "{option}: {notes:?}");
+    }
+    // These have no value, so what follows is the address.
+    for option in ["--http1.1", "--http2", "-4", "--location-trusted", "-sS", "--fail-with-body"] {
+        assert_eq!(one(&format!("curl {option} https://a.test/x")).await.0.url, "https://a.test/x", "{option}");
+    }
+    let (r, _) = one("curl --oauth2-bearer abc https://a.test").await;
+    assert_eq!(r.headers, [field("Authorization", "Bearer abc")]);
+}
+
+#[tokio::test]
+async fn postman_addresses_in_parts_tokens_and_made_up_values() {
+    let found = import("import_postman", r#"{"info": {"name": "P"}, "item": [
+      {"name": "Parts", "request": {"method": "GET", "url": {"host": ["{{base}}"], "path": ["pets", ":id"],
+        "query": [{"key": "q", "value": "1"}, {"key": "off", "value": "2", "disabled": true}, {"key": "flag", "value": null}],
+        "variable": [{"key": "id", "value": "7"}]}}},
+      {"name": "Full", "request": {"method": "GET", "url": {"protocol": "https", "host": ["api", "a", "test"], "port": "8443",
+        "path": ["v1", {"type": "string", "value": "x"}], "hash": "top"}}},
+      {"name": "Plain host", "request": {"method": "GET", "url": {"host": "a.test"}}},
+      {"name": "Token", "request": {"method": "GET", "url": "https://a.test",
+        "auth": {"type": "oauth2", "oauth2": [{"key": "accessToken", "value": "tok"}, {"key": "addTokenTo", "value": "header"}]}}},
+      {"name": "Prefix", "request": {"method": "GET", "url": "https://a.test",
+        "auth": {"type": "oauth2", "oauth2": {"accessToken": "{{t}}", "headerPrefix": "Token "}}}},
+      {"name": "In address", "request": {"method": "GET", "url": "https://a.test?a=1",
+        "auth": {"type": "oauth2", "oauth2": [{"key": "accessToken", "value": "tok"}, {"key": "addTokenTo", "value": "queryParams"}]}}},
+      {"name": "No token", "request": {"method": "GET", "url": "https://a.test", "auth": {"type": "oauth2", "oauth2": []}}},
+      {"name": "Made up", "request": {"method": "POST", "url": "https://a.test/{{$timestamp}}", "header": [{"key": "X-Id", "value": "{{$guid}}"}],
+        "body": {"mode": "raw", "raw": "{{$guid}} {{real}} {{$"}}}
+    ]}"#).await.unwrap();
+    let urls: Vec<_> = found.requests.iter().map(|r| r.url.as_str()).collect();
+    assert_eq!(urls[..3], ["{{base}}/pets/7?q=1&flag", "https://api.a.test:8443/v1/x#top", "http://a.test"]);
+    assert_eq!(found.requests[3].headers, [field("Authorization", "Bearer tok")]);
+    assert_eq!(found.requests[4].headers, [field("Authorization", "Token {{t}}")]);
+    assert_eq!((urls[5], found.requests[5].headers.len()), ("https://a.test?a=1&access_token=tok", 0));
+    let [sign_in, made_up] = &found.notes[..] else { panic!("{:?}", found.notes) };
+    assert!(sign_in.ends_with("by hand: No token (oauth2)"), "{sign_in}");
+    assert!(made_up.ends_with(": Made up ({{$guid}}, {{$timestamp}})"), "{made_up}");
+}
+
 fn request(name: &str) -> Saved {
     Saved { name: name.into(), kind: "http".into(), method: "GET".into(), url: "{{host}}/x".into(), ..Saved::default() }
 }

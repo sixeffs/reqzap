@@ -1,7 +1,7 @@
 {
   "id": "import-postman",
   "name": "Import from Postman",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "0.1",
   "publisher": "Reqzap",
   "description": "Bring in a collection exported from Postman, with its folders and variables.",
