@@ -2,6 +2,8 @@ name: Try the finished app
 on:
   push:
     branches: [live-test]
+    # Only when this file names another version.
+    paths: [app-version.txt]
 
 permissions:
   contents: read
@@ -13,7 +15,6 @@ concurrency:
 
 env:
   GH_TOKEN: ${{ github.token }}
-  BRANCH: release/0.2.0
 
 jobs:
   # Waits for the finished installers of the newest commit on that branch.
@@ -30,6 +31,7 @@ jobs:
       - id: find
         run: |
           runs="repos/$GITHUB_REPOSITORY/actions/runs"
+          BRANCH="release/$(gh api "repos/$GITHUB_REPOSITORY/contents/app-version.txt?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw+json")"
           # An earlier try would wait for an older commit, and could start that build again over the newest one.
           for old in $(gh api "$runs?branch=live-test&per_page=20" --jq '.workflow_runs[] | select(.status != "completed" and .id < '"$GITHUB_RUN_ID"') | .id'); do
             gh api -X POST "$runs/$old/cancel" --silent || true

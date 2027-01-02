@@ -1,0 +1,121 @@
+name: Try the finished modules
+# Installs the released app with the modules it came with, updates them to the new ones and tries what is new.
+on:
+  push:
+    branches: [live-test]
+    # Only when this file names another version, or the test itself changes.
+    paths: [modules-version.txt, modules-test.mjs, servers.mjs, .github/workflows/modules-test.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: modules-test
+  cancel-in-progress: true
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  APP_VERSION: 0.2.0
+
+jobs:
+  # Waits for the finished installers of the newest commit on that branch.
+  # When that build got no free machine for a part, it starts just that part again.
+  wait:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      build: ${{ steps.find.outputs.build }}
+    steps:
+      - id: find
+        run: |
+          runs="repos/$GITHUB_REPOSITORY/actions/runs"
+          BRANCH="release/modules-$(gh api "repos/$GITHUB_REPOSITORY/contents/modules-version.txt?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw+json")"
+          # An earlier try would wait for an older commit, and could start that build again over the newest one.
+          for old in $(gh api "$runs?branch=live-test&per_page=20" --jq '.workflow_runs[] | select(.path == ".github/workflows/modules-test.yml" and .status != "completed" and .id < '"$GITHUB_RUN_ID"') | .id'); do
+            gh api -X POST "$runs/$old/cancel" --silent || true
+          done
+          commit=
+          while true; do
+            newest="$(gh api "repos/$GITHUB_REPOSITORY/commits/$BRANCH" --jq .sha)"
+            if [ "$newest" != "$commit" ]; then
+              commit="$newest"; again=0
+              echo "Waiting for the build of $commit"
+            fi
+            read -r build status result <<< "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?head_sha=$commit&event=push&branch=$BRANCH" \
+              --jq '.workflow_runs[0] | "\(.id) \(.status) \(.conclusion)"')"
+            if [ "$status" = completed ]; then
+              [ "$result" != success ] || break
+              if gh api "$runs/$build/jobs" --jq '.jobs[].conclusion' | grep -qx failure; then
+                echo "::error::The build failed."; exit 1
+              fi
+              again=$((again + 1))
+              [ "$again" -le 8 ] || { echo "::error::No free machine after 8 more tries."; exit 1; }
+              echo "No free machine, so that part starts again."
+              gh api -X POST "$runs/$build/rerun-failed-jobs" --silent
+            fi
+            sleep 60
+          done
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+  use:
+    needs: wait
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      BUILD: ${{ needs.wait.outputs.build }}
+      REQZAP_LIBRARY: ${{ github.workspace }}/library
+      REQZAP_REGISTRY: http://127.0.0.1:8787/index.json
+      OUT: ${{ github.workspace }}/out
+      OLD: ${{ github.workspace }}/old
+      NEW: ${{ github.workspace }}/build/registry
+      PUBLIC: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: |
+          mkdir library
+          gh run download "$BUILD" -R "$GITHUB_REPOSITORY" -n build-Linux -D build
+          [ -d build/registry ] || { mkdir -p build/registry; find build -name '*.reqzap' -o -name index.json | xargs -I{} cp {} build/registry/; }
+          gh release download "v$APP_VERSION" -R "$GITHUB_REPOSITORY" -D old -p '*.reqzap' -p index.json
+          gh release download "v$APP_VERSION" -R "$GITHUB_REPOSITORY" -D app -p "*$([ "$RUNNER_OS" = Windows ] && echo .exe || echo .deb)"
+          sha256sum app/* build/registry/*
+      - if: runner.os == 'Linux'
+        run: cargo install tauri-driver --version 2.2.0 --locked
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y webkit2gtk-driver xvfb dbus-x11 "$PWD"/app/*.deb
+          export APP=/usr/bin/reqzap
+          xvfb-run -a -s "-screen 0 1280x860x24" dbus-run-session -- bash -c 'tauri-driver & sleep 3; node modules-test.mjs'
+      - if: runner.os == 'Windows'
+        run: |
+          powershell -Command "Start-Process -Wait -FilePath '$(ls app/*.exe)' -ArgumentList '/S'"
+          app="$(cygpath -u "$LOCALAPPDATA")/Reqzap/reqzap.exe"
+          # The driver has to match the web view that the app uses.
+          version="$(powershell -Command "(Get-ItemProperty 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}').pv" | tr -d '\r')"
+          echo "Web view $version"
+          curl -sSfL -o driver.zip "https://msedgedriver.microsoft.com/$version/edgedriver_win64.zip"
+          mkdir driver && (cd driver && 7z x -y ../driver.zip > /dev/null)
+          ./driver/msedgedriver.exe --port=4444 & sleep 3
+          # Test machines run everything as administrator, where the web view takes this setting only from here.
+          powershell -Command "New-Item -Force 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments' | New-ItemProperty -Name reqzap.exe -Value '--remote-debugging-port=9222'"
+          APP="$(cygpath -w "$app")" node modules-test.mjs
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tried-modules-${{ runner.os }}
+          path: out
+          retention-days: 7

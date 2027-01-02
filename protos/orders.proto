@@ -1,0 +1,10 @@
+syntax = "proto3";
+package shop;
+import "shop/money.proto";
+service Orders {
+  rpc Get (Order) returns (Order);
+  rpc Total (stream Order) returns (Order);
+  rpc Each (stream Order) returns (stream Order);
+  rpc Break (Order) returns (stream Order);
+}
+message Order { string item = 1; Money price = 2; }

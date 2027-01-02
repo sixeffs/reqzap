@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "type": "module",
+  "description": "Servers for modules-test.mjs. app-test.mjs needs nothing installed.",
+  "dependencies": {
+    "@grpc/grpc-js": "^1.13.0",
+    "@grpc/proto-loader": "^0.8.0",
+    "@grpc/reflection": "^1.0.4",
+    "ws": "^8.18.0"
+  }
+}

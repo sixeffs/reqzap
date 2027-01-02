@@ -1,131 +1,7 @@
 // Uses the installed app through its own window, against public test services. Only made-up data is sent.
-import { existsSync, mkdirSync, renameSync, writeFileSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { spawn } from "node:child_process";
-
-const APP = process.env.APP;
-const OUT = process.env.OUT ?? "out";
-const LIB = process.env.REQZAP_LIBRARY;
-const DRIVER = "http://127.0.0.1:4444";
-const only = process.env.ONLY?.split(",");
-mkdirSync(OUT, { recursive: true });
-
-let session;
-async function wd(method, path, body) {
-  const reply = await fetch(`${DRIVER}${path}`, { method, body: body && JSON.stringify(body), headers: { "content-type": "application/json" } });
-  const { value } = await reply.json();
-  if (!reply.ok) throw new Error(`${value.error}: ${value.message?.split("\n")[0]}`);
-  return value;
-}
-const s = (method, path, body) => wd(method, `/session/${session}${path}`, body);
-const ID = "element-6066-11e4-a52e-4f735466cecf";
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const js = (script, ...args) => s("POST", "/execute/sync", { script, args });
-/** Finds what a person would see: elements in hidden screens don't count. */
-async function el(xpath, wait = 10000) {
-  const end = Date.now() + wait;
-  for (;;) {
-    const found = await js(
-      `const r = document.evaluate(arguments[0], document, null, 7, null);
-       for (let i = 0; i < r.snapshotLength; i++) { const n = r.snapshotItem(i); if (n.getClientRects().length) return n; } return null;`, xpath);
-    if (found) return found[ID];
-    if (Date.now() > end) throw new Error(`Not on screen: ${xpath}`);
-    await sleep(150);
-  }
-}
-const has = (xpath, wait = 0) => el(xpath, wait).then(() => true, () => false);
-const click = async (xpath, wait) => {
-  const id = await el(xpath, wait);
-  // Buttons are off for a moment while the app loads something.
-  for (let i = 0; i < 200 && (await js("return arguments[0].disabled === true", { [ID]: id })); i++) await sleep(150);
-  await s("POST", `/element/${id}/click`, {});
-};
-const keys = async (id, text) => s("POST", `/element/${id}/value`, { text });
-const CTRL = "\uE009", NULL = "\uE000";
-async function type(xpath, text) {
-  const id = await el(xpath);
-  await s("POST", `/element/${id}/click`, {});
-  await keys(id, `${CTRL}a${NULL}`);
-  await keys(id, "\uE017");
-  if (text) await keys(id, text);
-}
-async function press(...list) {
-  const down = list.map((value) => ({ type: "keyDown", value }));
-  const up = [...list].reverse().map((value) => ({ type: "keyUp", value }));
-  await s("POST", "/actions", { actions: [{ type: "key", id: "k", actions: [...down, ...up] }] });
-}
-const btn = (name) => `//button[normalize-space(.)="${name}"]`;
-const field = (label) => `//*[@aria-label="${label}"]`;
-const labelled = (label) => `//label[contains(@class,"field")][starts-with(normalize-space(.),"${label}")]//input`;
-const go = (label) => click(`//nav[@class="rail"]//button[normalize-space(.)="${label}"]`);
-const visible = (css) => js(`return [...document.querySelectorAll(arguments[0])].filter(n => n.getClientRects().length).map(n => n.innerText).join("\\n")`, css);
-const shot = async (name) => { await sleep(600); writeFileSync(join(OUT, `${name}.png`), Buffer.from(await s("GET", "/screenshot"), "base64")); };
-
-async function send(url) {
-  if (url) await type(field("Address"), url);
-  await click('//form[@class="address"]//button[@class="primary"]');
-  await sleep(200);
-  const end = Date.now() + 60000;
-  for (;;) {
-    const state = await js(`const b=[...document.querySelectorAll('form.address .primary')].find(n=>n.getClientRects().length); return b.innerText`);
-    if (state === "Send") break;
-    if (Date.now() > end) throw new Error("No answer within a minute");
-    await sleep(200);
-  }
-  const error = await visible(".result .error");
-  if (error) throw new Error(`App says: ${error}`);
-  return { status: await visible(".verdict strong"), body: await visible(".answer .editor .cm-content") };
-}
-const want = (condition, what) => { if (!condition) throw new Error(what); };
-const short = (text) => text.replace(/\s+/g, " ").slice(0, 200);
-
-const results = [];
-async function test(name, work) {
-  if (only && !only.some((o) => name.startsWith(o))) return;
-  try {
-    const note = await work();
-    results.push(["PASS", name, note ?? ""]);
-  } catch (e) {
-    const seen = await visible("dialog[open], .error, .toast, .important, .warning").catch((x) => x.message);
-    results.push(["FAIL", name, `${e.message} [on screen: ${short(seen)}]`]);
-    await shot(`failed-${name.replace(/\W+/g, "-")}`).catch(() => {});
-    await press("\uE00C").catch(() => {});
-    await sleep(300);
-  }
-  console.log(results.at(-1).join(" | "));
-}
-/** Public services come and go, so each kind of request has a second one. */
-async function first(...tries) {
-  const notes = [];
-  for (const [name, work] of tries) {
-    try { return `${name}: ${await work()}${notes.length ? ` (after ${notes.join("; ")})` : ""}`; }
-    catch (e) { notes.push(`${name} failed: ${e.message}`); }
-  }
-  throw new Error(notes.join("; "));
-}
-
-const WINDOWS = process.platform === "win32";
-let running;
-const open = async () => {
-  let wanted = { "tauri:options": { application: APP } };
-  if (WINDOWS) {
-    running = spawn(APP, { stdio: "inherit" });
-    running.on("exit", (code) => console.log(`The app closed with code ${code}`));
-    for (let i = 0; ; i++) {
-      if (await fetch("http://127.0.0.1:9222/json/version").then((r) => r.ok, () => false)) break;
-      if (i > 60) throw new Error("The app's window never answered");
-      await sleep(500);
-    }
-    wanted = { browserName: "webview2", "ms:edgeOptions": { debuggerAddress: "127.0.0.1:9222" } };
-  }
-  session = (await wd("POST", "/session", { capabilities: { alwaysMatch: wanted } })).sessionId;
-  await el('//nav[@class="rail"]', 30000);
-};
-const close = async () => {
-  await wd("DELETE", `/session/${session}`).catch(() => {});
-  running?.kill();
-};
-const files = (dir) => readdirSync(dir).flatMap((f) => (statSync(join(dir, f)).isDirectory() ? files(join(dir, f)) : [join(dir, f)]));
+import { LIB, ID, sleep, js, has, click, CTRL, press, btn, field, labelled, go, visible, shot, want, short, files, open, close, el, type, send, test, first, finish } from "./window.mjs";
 
 await open();
 const ECHO = process.env.ECHO ?? "https://postman-echo.com";
@@ -438,8 +314,8 @@ await test("grpc: one answer and a server stream", async () => {
   await go("gRPC");
   const service = (pkg) => `syntax = "proto3"; ${pkg}service HelloService { rpc SayHello(HelloRequest) returns (HelloResponse); rpc LotsOfReplies(HelloRequest) returns (stream HelloResponse); } message HelloRequest { string greeting = 1; } message HelloResponse { string reply = 1; }`;
   const call = async (url, pkg, name) => {
-    await click(`//section[@class="compose"]${btn("Proto file")}`);
-    await type(field("Proto file"), service(pkg));
+    await click(`//section[@class="compose"]${btn("Proto files")}`);
+    await type(field("Proto files"), service(pkg));
     await click(`//section[@class="compose"]${btn("Message")}`);
     await type(field("Message"), '{"greeting":"Ada"}');
     const notes = [];
@@ -459,8 +335,8 @@ await test("grpc: one answer and a server stream", async () => {
 });
 await test("grpc over an encrypted connection", async () => {
   await go("gRPC");
-  await click(`//section[@class="compose"]${btn("Proto file")}`);
-  await type(field("Proto file"), 'syntax = "proto3"; package connectrpc.eliza.v1; service ElizaService { rpc Say(SayRequest) returns (SayResponse); rpc Introduce(IntroduceRequest) returns (stream IntroduceResponse); } message SayRequest { string sentence = 1; } message SayResponse { string sentence = 1; } message IntroduceRequest { string name = 1; } message IntroduceResponse { string sentence = 1; }');
+  await click(`//section[@class="compose"]${btn("Proto files")}`);
+  await type(field("Proto files"), 'syntax = "proto3"; package connectrpc.eliza.v1; service ElizaService { rpc Say(SayRequest) returns (SayResponse); rpc Introduce(IntroduceRequest) returns (stream IntroduceResponse); } message SayRequest { string sentence = 1; } message SayResponse { string sentence = 1; } message IntroduceRequest { string name = 1; } message IntroduceResponse { string sentence = 1; }');
   const notes = [];
   for (const [method, message] of [["Say", '{"sentence":"I feel calm"}'], ["Introduce", '{"name":"Ada"}']]) {
     await click(`//section[@class="compose"]${btn("Message")}`);
@@ -710,8 +586,4 @@ await test("folder: move, leave, and come back", async () => {
   want(!existsSync(note[0]), "The chosen folder is still written down");
 });
 
-await close().catch(() => {});
-writeFileSync(join(OUT, "results.json"), JSON.stringify(results, null, 1));
-const failed = results.filter((r) => r[0] === "FAIL").length;
-console.log(`${results.length - failed} passed, ${failed} failed`);
-process.exit(failed ? 1 : 0);
+await finish();
