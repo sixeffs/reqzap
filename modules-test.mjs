@@ -2,7 +2,7 @@
 // OLD and NEW are folders with packed modules and their index.json. Everything else runs on this computer.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CTRL, btn, click, el, field, files, finish, first, go, has, js, labelled, LIB, open, close, press, send, shot, short, sleep, test, type, visible, want } from "./window.mjs";
+import { CTRL, btn, click, el, field, files, finish, go, has, js, labelled, LIB, open, close, press, send, shot, short, sleep, test, type, visible, want } from "./window.mjs";
 import { registry, rpc, web } from "./servers.mjs";
 
 const { OLD, NEW } = process.env;
@@ -187,22 +187,65 @@ await test("grpc: several .proto files for a server that stays silent", async ()
   return short(error);
 });
 
-if (process.env.PUBLIC) await test("grpc: a public server describes itself over an encrypted connection", async () => {
-  await click('//button[@aria-label="New request"]');
-  await discard();
-  const ask = async (url, method, message) => {
-    await address(url);
-    await type(labelled("Method"), method);
-    await fill("Message", message);
-    const a = await send();
-    want(a.status.startsWith("200") && a.body.length > 5, short(a.status + a.body));
-    return short(a.body);
-  };
-  return first(
-    ["demo.connectrpc.com", () => ask("https://demo.connectrpc.com:443", "connectrpc.eliza.v1.ElizaService/Say", '{"sentence":"I feel calm"}')],
-    ["grpcb.in", () => ask("https://grpcb.in:9001", "hello.HelloService/SayHello", '{"greeting":"Ada"}')],
-  );
-});
+// The cases that people try by hand, with the same public services.
+if (process.env.PUBLIC) {
+  const fresh = async (name) => { await go(name); await click('//button[@aria-label="New request"]'); await discard(); };
+  await test("public grpc: servers describe themselves over an encrypted connection", async () => {
+    await fresh("gRPC");
+    const notes = [];
+    const ask = async (url, method, message, expected) => {
+      await address(url);
+      const methods = await refusal();
+      want(methods.includes("Enter one of these methods"), methods);
+      await type(labelled("Method"), method);
+      await fill("Message", message);
+      const a = await send();
+      want(a.body.includes(expected), short(a.status + a.body));
+      notes.push(short(a.body));
+      await type(labelled("Method"), "");
+    };
+    for (const one of [
+      ["https://grpcb.in:9001", "SayHello", '{"greeting":"Ada"}', "Ada"],
+      ["https://grpcb.in:9001", "LotsOfGreetings", '[{"greeting":"Ada"},{"greeting":"Grace"}]', "Grace"],
+      ["https://demo.connectrpc.com:443", "Say", '{"sentence":"I feel calm"}', "sentence"],
+      ["https://demo.connectrpc.com:443", "Converse", '[{"sentence":"Hello"},{"sentence":"I feel calm"}]', "sentence"],
+    ]) await ask(...one).catch((e) => notes.push(`FAILED ${one[0]} ${one[1]}: ${e.message}`));
+    await shot("public-grpc");
+    want(!notes.join().includes("FAILED"), notes.join(" ;; "));
+    return notes.join(" ;; ");
+  });
+  await test("public live events: POST", async () => {
+    await fresh("Events");
+    await address("https://postman-echo.com/post");
+    await fill("Body", '{"question":"plum?"}');
+    await click('//form[@class="address"]//button[@class="primary"]');
+    await el('//strong[contains(.,"200")]', 20000);
+    const body = await visible(".answer .editor .cm-content");
+    want(body.includes('"question": "plum?"'), short(body));
+  });
+  await test("public websocket: messages on connecting", async () => {
+    await fresh("WebSocket");
+    await address("wss://ws.postman-echo.com/raw");
+    await fill("On connect", "first plum\n---\nsecond plum");
+    await click('//form[@class="address"]//button[@class="primary"]');
+    await el('//li[@class="received"][contains(.,"second plum")]', 20000).catch(async () => { throw new Error(short(await visible(".result"))); });
+    await click(`//form[@class="address"]${btn("Disconnect")}`);
+  });
+  await test("public graphql: one of two queries", async () => {
+    await fresh("GraphQL");
+    await fill("Query", 'query Iceland { country(code: "IS") { name } }\nquery Japan { country(code: "JP") { name } }');
+    await type(labelled("Operation name"), "Japan");
+    const a = await send("https://countries.trevorblades.com/graphql");
+    want(a.body.includes('"Japan"') && !a.body.includes("Iceland"), short(a.status + a.body));
+  });
+  await test("public soap: a bare message after an XML declaration", async () => {
+    await fresh("SOAP");
+    await type(labelled("SOAP action"), "http://tempuri.org/Add");
+    await fill("Message", '<?xml version="1.0"?><Add xmlns="http://tempuri.org/"><intA>40</intA><intB>2</intB></Add>');
+    const a = await send("http://www.dneonline.com/calculator.asmx");
+    want(a.body.includes("<AddResult>42<"), short(a.status + a.body));
+  });
+}
 
 async function convert(kind, text) {
   await go("HTTP");
